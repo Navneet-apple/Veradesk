@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="vd_primary">#3F5BD9</color>
+    <color name="vd_on_primary">#FFFFFF</color>
+    <color name="vd_primary_container">#DDE1FF</color>
+    <color name="vd_on_primary_container">#00105C</color>
+    <color name="vd_accent">#00897B</color>
+</resources>

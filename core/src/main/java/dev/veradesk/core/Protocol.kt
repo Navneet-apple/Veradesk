@@ -1,0 +1,184 @@
+package dev.veradesk.core
+
+import org.json.JSONObject
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
+/** Wire-level frame types. JSON envelopes carry commands, events and errors. */
+object WireType {
+    const val JSON: Byte = 1
+    const val SCREEN: Byte = 2
+    const val CAMERA: Byte = 3
+    const val AUDIO: Byte = 4
+}
+
+object Kind {
+    const val CMD = "cmd"
+    const val EVT = "evt"
+    const val ERR = "err"
+}
+
+/** Host -> controlled command names. */
+object Cmd {
+    const val SCREEN_START = "screen_start"
+    const val SCREEN_STOP = "screen_stop"
+    const val CAMERA_START = "camera_start"
+    const val CAMERA_STOP = "camera_stop"
+    const val MIC_START = "mic_start"
+    const val MIC_STOP = "mic_stop"
+    const val INPUT_TAP = "input_tap"
+    const val INPUT_SWIPE = "input_swipe"
+    const val INPUT_TEXT = "input_text"
+    const val INPUT_KEY = "input_key"
+    const val INFO_GET = "info_get"
+    const val APPS_GET = "apps_get"
+    const val FILES_LIST = "files_list"
+    const val FILE_GET = "file_get"
+    const val NOTIFICATIONS_GET = "notifications_get"
+    const val CLIPBOARD_GET = "clipboard_get"
+    const val CLIPBOARD_SET = "clipboard_set"
+    const val SYSTEM = "system"
+    const val PING = "ping"
+    const val DISCONNECT = "disconnect"
+}
+
+/** Controlled -> host event names. */
+object Ev {
+    const val STATUS = "status"
+    const val INFO = "info"
+    const val APPS = "apps"
+    const val FILE_LIST = "file_list"
+    const val FILE_DATA = "file_data"
+    const val NOTIFICATIONS = "notifications"
+    const val CLIPBOARD = "clipboard"
+    const val PONG = "pong"
+}
+
+object Capability {
+    const val SCREEN = "screen"
+    const val INPUT = "input"
+    const val CAMERA = "camera"
+    const val MIC = "mic"
+    const val DEVICE = "device"
+    const val FILES = "files"
+    const val SYSTEM = "system"
+    const val NOTIFICATIONS = "notifications"
+    const val CLIPBOARD = "clipboard"
+
+    val all = listOf(SCREEN, INPUT, CAMERA, MIC, DEVICE, FILES, SYSTEM, NOTIFICATIONS, CLIPBOARD)
+}
+
+data class ScreenFrame(
+    val deviceWidth: Int,
+    val deviceHeight: Int,
+    val imageWidth: Int,
+    val imageHeight: Int,
+    val jpeg: ByteArray
+)
+
+data class CameraFrame(
+    val width: Int,
+    val height: Int,
+    val facing: String,
+    val jpeg: ByteArray
+)
+
+data class AudioFrame(
+    val sampleRate: Int,
+    val channels: Int,
+    val pcm: ByteArray
+)
+
+object Frames {
+
+    const val MAX_FRAME_BYTES = 24 * 1024 * 1024
+    const val MAX_FILE_BYTES = 6 * 1024 * 1024
+
+    fun json(kind: String, name: String, data: JSONObject = JSONObject()): ByteArray {
+        return JSONObject()
+            .put("kind", kind)
+            .put("name", name)
+            .put("data", data)
+            .toString()
+            .toByteArray(Charsets.UTF_8)
+    }
+
+    fun command(name: String, data: JSONObject = JSONObject()): ByteArray = json(Kind.CMD, name, data)
+    fun event(name: String, data: JSONObject = JSONObject()): ByteArray = json(Kind.EVT, name, data)
+    fun error(message: String): ByteArray = json(Kind.ERR, "error", JSONObject().put("message", message))
+
+    fun parse(bytes: ByteArray): JSONObject = JSONObject(String(bytes, Charsets.UTF_8))
+
+    fun screen(frame: ScreenFrame): ByteArray {
+        val buffer = ByteBuffer.allocate(16 + frame.jpeg.size).order(ByteOrder.BIG_ENDIAN)
+        buffer.putInt(frame.deviceWidth)
+        buffer.putInt(frame.deviceHeight)
+        buffer.putInt(frame.imageWidth)
+        buffer.putInt(frame.imageHeight)
+        buffer.put(frame.jpeg)
+        val payload = buffer.array()
+        val out = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        out.putInt(payload.size)
+        out.put(payload)
+        return out.array()
+    }
+
+    fun unpackScreen(payload: ByteArray): ScreenFrame {
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val deviceWidth = buffer.int
+        val deviceHeight = buffer.int
+        val imageWidth = buffer.int
+        val imageHeight = buffer.int
+        val jpeg = ByteArray(buffer.remaining())
+        buffer.get(jpeg)
+        return ScreenFrame(deviceWidth, deviceHeight, imageWidth, imageHeight, jpeg)
+    }
+
+    fun camera(frame: CameraFrame): ByteArray {
+        val facing = frame.facing.toByteArray(Charsets.UTF_8)
+        val buffer = ByteBuffer.allocate(12 + facing.size + frame.jpeg.size).order(ByteOrder.BIG_ENDIAN)
+        buffer.putInt(frame.width)
+        buffer.putInt(frame.height)
+        buffer.putInt(facing.size)
+        buffer.put(facing)
+        buffer.put(frame.jpeg)
+        val payload = buffer.array()
+        val out = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        out.putInt(payload.size)
+        out.put(payload)
+        return out.array()
+    }
+
+    fun unpackCamera(payload: ByteArray): CameraFrame {
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val width = buffer.int
+        val height = buffer.int
+        val facingLength = buffer.int
+        val facing = ByteArray(facingLength)
+        buffer.get(facing)
+        val jpeg = ByteArray(buffer.remaining())
+        buffer.get(jpeg)
+        return CameraFrame(width, height, String(facing, Charsets.UTF_8), jpeg)
+    }
+
+    fun audio(frame: AudioFrame): ByteArray {
+        val buffer = ByteBuffer.allocate(8 + frame.pcm.size).order(ByteOrder.BIG_ENDIAN)
+        buffer.putInt(frame.sampleRate)
+        buffer.putInt(frame.channels)
+        buffer.put(frame.pcm)
+        val payload = buffer.array()
+        val out = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        out.putInt(payload.size)
+        out.put(payload)
+        return out.array()
+    }
+
+    fun unpackAudio(payload: ByteArray): AudioFrame {
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val sampleRate = buffer.int
+        val channels = buffer.int
+        val pcm = ByteArray(buffer.remaining())
+        buffer.get(pcm)
+        return AudioFrame(sampleRate, channels, pcm)
+    }
+}

@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.Veradesk" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/vd_primary</item>
+        <item name="colorOnPrimary">@color/vd_on_primary</item>
+        <item name="colorPrimaryContainer">@color/vd_primary_container</item>
+        <item name="colorOnPrimaryContainer">@color/vd_on_primary_container</item>
+        <item name="colorSecondary">@color/vd_accent</item>
+    </style>
+</resources>

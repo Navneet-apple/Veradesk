@@ -1,0 +1,54 @@
+name: Android Build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build debug APKs
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platform-tools" "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Build debug APKs
+        run: ./gradlew --no-daemon --console=plain :host:assembleDebug :controlled:assembleDebug
+
+      - name: Generate checksums
+        run: |
+          sha256sum \
+            host/build/outputs/apk/debug/host-debug.apk \
+            controlled/build/outputs/apk/debug/controlled-debug.apk \
+            > SHA256SUMS
+
+      - name: Upload debug APKs
+        uses: actions/upload-artifact@v4
+        with:
+          name: veradesk-debug-apks
+          if-no-files-found: error
+          path: |
+            host/build/outputs/apk/debug/host-debug.apk
+            controlled/build/outputs/apk/debug/controlled-debug.apk
+            SHA256SUMS
