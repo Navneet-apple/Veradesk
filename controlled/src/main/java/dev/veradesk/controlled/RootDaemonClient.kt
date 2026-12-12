@@ -68,7 +68,7 @@ class RootDaemonClient(
             return false
         }
         val launch = buildString {
-            append("pkill -f dev.veradesk.controlled.daemon.RootCaptureDaemon 2>/dev/null || true; ")
+            append("pkill -f '[d]ev.veradesk.controlled.daemon.RootCaptureDaemon' 2>/dev/null || true; ")
             append("CLASSPATH=").append(shellQuote(apkPath))
             append(" app_process / dev.veradesk.controlled.daemon.RootCaptureDaemon")
             append(" --socket ").append(dev.veradesk.controlled.daemon.RootCaptureDaemon.SOCKET_NAME)
@@ -271,7 +271,7 @@ class RootDaemonClient(
         if (RootManager.authorized) {
             runCatching {
                 rootManager.exec(
-                    "pkill -f dev.veradesk.controlled.daemon.RootCaptureDaemon 2>/dev/null || true",
+                    "pkill -f '[d]ev.veradesk.controlled.daemon.RootCaptureDaemon' 2>/dev/null || true",
                     5_000
                 )
             }
