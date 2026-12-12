@@ -184,8 +184,18 @@ class HostClient(
         listener.onEvent(name, data)
     }
 
-    private fun decode(bytes: ByteArray): Bitmap? =
-        runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
+    private var decodeFailureLogged = false
+
+    private fun decode(bytes: ByteArray): Bitmap? {
+        val bitmap = runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }
+            .onFailure { SessionLog.log("host", "Frame decode error: ${it.message}") }
+            .getOrNull()
+        if (bitmap == null && !decodeFailureLogged) {
+            decodeFailureLogged = true
+            SessionLog.log("host", "Unable to decode a ${bytes.size}-byte frame")
+        }
+        return bitmap
+    }
 
     fun startScreen(quality: Int = 58, maxFps: Int = 12) = send(
         Frames.command(

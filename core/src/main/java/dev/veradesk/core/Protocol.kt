@@ -140,7 +140,7 @@ object Frames {
     }
 
     fun unpackScreen(payload: ByteArray): ScreenFrame {
-        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val buffer = binaryBuffer(payload)
         val deviceWidth = buffer.int
         val deviceHeight = buffer.int
         val imageWidth = buffer.int
@@ -166,7 +166,7 @@ object Frames {
     }
 
     fun unpackCamera(payload: ByteArray): CameraFrame {
-        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val buffer = binaryBuffer(payload)
         val width = buffer.int
         val height = buffer.int
         val facingLength = buffer.int
@@ -190,11 +190,19 @@ object Frames {
     }
 
     fun unpackAudio(payload: ByteArray): AudioFrame {
-        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        val buffer = binaryBuffer(payload)
         val sampleRate = buffer.int
         val channels = buffer.int
         val pcm = ByteArray(buffer.remaining())
         buffer.get(pcm)
         return AudioFrame(sampleRate, channels, pcm)
+    }
+
+    private fun binaryBuffer(payload: ByteArray): ByteBuffer {
+        val buffer = ByteBuffer.wrap(payload).order(ByteOrder.BIG_ENDIAN)
+        if (payload.size >= 4 && buffer.getInt(0) == payload.size - 4) {
+            buffer.position(4)
+        }
+        return buffer
     }
 }

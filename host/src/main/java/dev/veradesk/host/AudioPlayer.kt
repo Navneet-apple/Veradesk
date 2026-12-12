@@ -4,6 +4,7 @@ import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
 import dev.veradesk.core.AudioFrame
+import dev.veradesk.core.SessionLog
 
 /** Plays remote PCM audio. Recreates the track if the format changes. */
 class AudioPlayer(
@@ -34,7 +35,10 @@ class AudioPlayer(
             channelMask,
             AudioFormat.ENCODING_PCM_16BIT
         )
-        if (minBuffer <= 0) return null
+        if (minBuffer <= 0) {
+            SessionLog.log("audio", "AudioTrack buffer unavailable (${sampleRate}Hz/${channels}ch)")
+            return null
+        }
         val bufferSize = maxOf(minBuffer, 16 * 1024)
         val created = runCatching {
             AudioTrack.Builder()
@@ -54,8 +58,17 @@ class AudioPlayer(
                 .setBufferSizeInBytes(bufferSize)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+        }.onFailure {
+            SessionLog.log("audio", "AudioTrack create failed: ${it.message}")
         }.getOrNull() ?: return null
-        created.play()
+        if (created.state != AudioTrack.STATE_INITIALIZED) {
+            SessionLog.log("audio", "AudioTrack not initialized (${sampleRate}Hz/${channels}ch)")
+            runCatching { created.release() }
+            return null
+        }
+        runCatching { created.play() }
+            .onFailure { SessionLog.log("audio", "AudioTrack play failed: ${it.message}") }
+        SessionLog.log("audio", "Playing ${sampleRate}Hz/${channels}ch")
         track = created
         return created
     }
