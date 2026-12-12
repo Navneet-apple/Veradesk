@@ -80,7 +80,20 @@ class RootDaemonClient(
             SessionLog.log("daemon", "Launch command returned ${result.exitCode}: ${result.output.take(160)}")
         }
         running.set(true)
-        connectThread = Thread({ connectWithRetry() }, "veradesk-daemon-connect").apply {
+        connectThread = Thread({
+            try {
+                connectWithRetry()
+            } catch (error: Exception) {
+                if (running.get()) {
+                    connected = false
+                    SessionLog.log(
+                        "daemon",
+                        "Connect thread stopped: ${error.message ?: error.javaClass.simpleName}"
+                    )
+                    onFailure("Root capture daemon connection failed")
+                }
+            }
+        }, "veradesk-daemon-connect").apply {
             isDaemon = true
             start()
         }
@@ -97,7 +110,13 @@ class RootDaemonClient(
                 readLoop()
                 return
             }
-            Thread.sleep(250)
+            if (!running.get()) break
+            try {
+                Thread.sleep(250)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                break
+            }
         }
         if (running.get()) {
             connected = false
@@ -172,7 +191,12 @@ class RootDaemonClient(
         while (System.currentTimeMillis() < deadline) {
             if (connected) return true
             if (!running.get()) return false
-            Thread.sleep(50)
+            try {
+                Thread.sleep(50)
+            } catch (interrupted: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return connected
+            }
         }
         return connected
     }
