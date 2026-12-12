@@ -15,6 +15,9 @@ import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.DisplayMetrics
+import android.view.MotionEvent
+import android.view.WindowManager
 import androidx.core.app.NotificationCompat
 import dev.veradesk.core.AudioFrame
 import dev.veradesk.core.CameraFrame
@@ -35,6 +38,7 @@ import dev.veradesk.core.VeradeskAdvertiser
 import dev.veradesk.core.WireType
 import org.json.JSONArray
 import org.json.JSONObject
+import java.util.concurrent.atomic.AtomicInteger
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
@@ -70,6 +74,15 @@ class ControlService : Service() {
         @Volatile
         var projectionReady: Boolean = false
 
+        @Volatile
+        var daemonHealthy: Boolean = false
+
+        @Volatile
+        var captureMode: String = "none"
+
+        @Volatile
+        var connectedHost: String? = null
+
         fun start(context: Context) {
             val intent = Intent(context, ControlService::class.java).setAction(ACTION_START)
             context.startForegroundService(intent)
@@ -90,6 +103,14 @@ class ControlService : Service() {
 
         fun reload(context: Context) {
             context.startService(Intent(context, ControlService::class.java).setAction(ACTION_RELOAD))
+        }
+
+        fun disconnect(context: Context) {
+            runCatching {
+                context.startService(
+                    Intent(context, ControlService::class.java).setAction(ACTION_DISCONNECT)
+                )
+            }
         }
 
         fun refreshTypes(context: Context) {
@@ -143,6 +164,12 @@ class ControlService : Service() {
     @Volatile
     private var pendingProjection: MediaProjection? = null
 
+    @Volatile
+    private var rootDaemon: RootDaemonClient? = null
+    private val daemonStarting = AtomicInteger(0)
+    @Volatile
+    private var daemonRetryAfter = 0L
+
     private var activeTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
     @Volatile
     private var notificationText = "Waiting for host"
@@ -184,6 +211,12 @@ class ControlService : Service() {
         serviceRunning = true
         startServer()
         if (prefs.relayEnabled) startRelayLoop()
+        if (RootManager.authorized) {
+            Thread({ ensureRootDaemon() }, "veradesk-daemon-warmup").apply {
+                isDaemon = true
+                start()
+            }
+        }
         SessionLog.log("service", "Service started")
     }
 
@@ -260,6 +293,10 @@ class ControlService : Service() {
         screenStreamer?.stop()
         screenStreamer = null
         pendingProjection = null
+        rootDaemon?.stop()
+        rootDaemon = null
+        daemonHealthy = false
+        captureMode = "none"
         inputInjector.close()
         worker.shutdownNow()
         runCatching { wakeLock?.release() }
@@ -391,6 +428,7 @@ class ControlService : Service() {
 
             val current = Session(channel, socket, transport)
             session = current
+            connectedHost = secure.peer.name
             SessionLog.log("session", "Host ${secure.peer.name} connected via $transport")
             notificationText = "Connected: ${secure.peer.name} ($transport)"
             updateNotification()
@@ -418,6 +456,7 @@ class ControlService : Service() {
             runCatching { socket.close() }
             stopMedia()
             session = null
+            connectedHost = null
             sessionActive.set(false)
             intentionalClose.set(false)
             if (running.get()) {
@@ -468,9 +507,45 @@ class ControlService : Service() {
 
             Cmd.INPUT_KEY -> {
                 if (!requireCapability(current, Capability.INPUT)) return
-                val ok = inputInjector.key(data.optInt("code"))
-                status(current, if (ok) "Key sent" else "Key injection failed")
+                val code = data.optInt("code")
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected && daemon.sendKey(code)) {
+                    status(current, "Key sent (daemon)")
+                } else {
+                    val ok = inputInjector.key(code)
+                    status(current, if (ok) "Key sent" else "Key injection failed")
+                }
             }
+
+            Cmd.INPUT_MOTION -> {
+                if (!requireCapability(current, Capability.INPUT)) return
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected && daemon.sendMotion(data)) return
+                fallbackMotion(data)
+            }
+
+            Cmd.WAKE_DEVICE -> {
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected) {
+                    daemon.wake()
+                } else {
+                    inputInjector.key(224)
+                }
+                status(current, "Wake sent")
+            }
+
+            Cmd.SET_DISPLAY_POWER -> {
+                val on = data.optBoolean("on", true)
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected) {
+                    daemon.setDisplayPower(on)
+                    status(current, if (on) "Physical display on" else "Physical display off (stream active)")
+                } else {
+                    current.error("Display power control requires the root capture daemon")
+                }
+            }
+
+            Cmd.REQUEST_KEYFRAME -> rootDaemon?.requestKeyFrame()
 
             Cmd.SCREEN_START -> {
                 if (!requireCapability(current, Capability.SCREEN)) return
@@ -479,13 +554,20 @@ class ControlService : Service() {
 
             Cmd.SCREEN_STOP -> {
                 screenStreamer?.setStreaming(false)
+                rootDaemon?.stopCapture()
                 stopSystemAudio()
+                if (captureMode == "root") captureMode = "root-idle"
                 status(current, "Screen streaming stopped")
             }
 
             Cmd.SCREEN_AUDIO_START -> {
                 if (!requireCapability(current, Capability.SCREEN)) return
                 if (!requireCapability(current, Capability.SCREEN_AUDIO)) return
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected && daemon.startSystemAudio()) {
+                    status(current, "System audio streaming (root)")
+                    return
+                }
                 val projection = pendingProjection
                 if (projection == null) {
                     current.error("Allow screen sharing on the controlled device before enabling system audio")
@@ -603,6 +685,28 @@ class ControlService : Service() {
     }
 
     private fun startScreen(current: Session, data: JSONObject) {
+        val quality = data.optInt("quality", 55)
+        val maxFps = data.optInt("maxFps", 10)
+
+        // Prefer the privileged daemon: zero consent, lock-screen ready.
+        if (RootManager.authorized) {
+            val daemon = ensureRootDaemon()
+            if (daemon != null && daemon.connected && daemon.startCapture(quality, maxFps)) {
+                screenStreamer?.stop()
+                screenStreamer = null
+                stopSystemAudio()
+                captureMode = "root"
+                daemonHealthy = true
+                current.event(
+                    Ev.CAPTURE_MODE,
+                    JSONObject().put("mode", "root").put("lockScreenReady", true)
+                )
+                if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) daemon.startSystemAudio()
+                status(current, "Root capture streaming · lock-screen ready")
+                return
+            }
+        }
+
         val projection = pendingProjection
         if (projection == null) {
             notifyProjection(false)
@@ -631,8 +735,6 @@ class ControlService : Service() {
                 }
             )
         }
-        val quality = data.optInt("quality", 55)
-        val maxFps = data.optInt("maxFps", 10)
         val started = screenStreamer?.start(projection, quality, maxFps) == true
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
@@ -718,6 +820,94 @@ class ControlService : Service() {
     private fun stopSystemAudio() {
         systemAudioStreamer?.stop()
         systemAudioStreamer = null
+        rootDaemon?.stopSystemAudio()
+    }
+
+    /**
+     * Starts (or reuses) the privileged daemon. A failed attempt is cached for
+     * 30 seconds so host retries do not block on a missing/denied root shell.
+     */
+    private fun ensureRootDaemon(): RootDaemonClient? {
+        val existing = rootDaemon
+        if (existing != null && existing.connected) {
+            daemonHealthy = true
+            return existing
+        }
+        if (!RootManager.authorized) return null
+        if (SystemClock.elapsedRealtime() < daemonRetryAfter) return existing?.takeIf { it.connected }
+        if (daemonStarting.getAndIncrement() != 0) {
+            val deadline = SystemClock.elapsedRealtime() + 5_000
+            while (SystemClock.elapsedRealtime() < deadline) {
+                val current = rootDaemon
+                if (current != null && current.connected) return current
+                if (daemonStarting.get() <= 0) break
+                SystemClock.sleep(100)
+            }
+            return rootDaemon?.takeIf { it.connected }
+        }
+        try {
+            val client = existing ?: RootDaemonClient(
+                context = this,
+                rootManager = rootManager,
+                onFrame = { frame -> sendScreen(frame) },
+                onEvent = { event -> handleDaemonEvent(event) },
+                onSystemAudio = { frame -> sendSystemAudio(frame) },
+                onFailure = { message ->
+                    daemonHealthy = false
+                    SessionLog.log("daemon", message)
+                }
+            ).also { rootDaemon = it }
+            client.start()
+            val connected = client.awaitConnected(5_000)
+            daemonHealthy = connected
+            if (!connected) {
+                client.stop()
+                rootDaemon = null
+                daemonRetryAfter = SystemClock.elapsedRealtime() + 30_000
+                return null
+            }
+            captureMode = "root-idle"
+            return client
+        } finally {
+            daemonStarting.set(0)
+        }
+    }
+
+    private fun handleDaemonEvent(event: JSONObject) {
+        when (event.optString("event")) {
+            "resize" -> session?.event(Ev.DISPLAY_RESIZE, event)
+            "capture_mode" -> {
+                captureMode = event.optString("mode", "root")
+                session?.event(Ev.CAPTURE_MODE, event)
+            }
+            "display_power" -> session?.event(Ev.DISPLAY_POWER, event)
+            "audio" -> Unit
+            else -> Unit
+        }
+    }
+
+    /** Non-root fallback for hosts that send normalized motion packets. */
+    private fun fallbackMotion(data: JSONObject) {
+        val action = data.optInt("action", -1)
+        val pointers = data.optJSONArray("pointers")
+        val pointer = pointers?.optJSONObject(0) ?: return
+        val (width, height) = currentDisplaySize()
+        val x = (pointer.optDouble("x", 0.0) * width).toInt().coerceIn(0, width - 1)
+        val y = (pointer.optDouble("y", 0.0) * height).toInt().coerceIn(0, height - 1)
+        when (action) {
+            MotionEvent.ACTION_UP -> inputInjector.tap(x, y)
+            MotionEvent.ACTION_DOWN -> Unit
+            else -> Unit
+        }
+    }
+
+    private fun currentDisplaySize(): Pair<Int, Int> {
+        return runCatching {
+            val metrics = DisplayMetrics()
+            @Suppress("DEPRECATION")
+            getSystemService(WindowManager::class.java).defaultDisplay.getRealMetrics(metrics)
+            Pair(metrics.widthPixels, metrics.heightPixels)
+        }.getOrDefault(Pair(1080, 2400))
     }
 
     /**
@@ -761,6 +951,8 @@ class ControlService : Service() {
         micStreamer = null
         stopSystemAudio()
         screenStreamer?.setStreaming(false)
+        rootDaemon?.stopCapture()
+        if (captureMode == "root") captureMode = "root-idle"
     }
 
     private fun requireCapability(current: Session, capability: String): Boolean {

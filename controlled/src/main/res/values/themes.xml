@@ -1,10 +1,62 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.Veradesk" parent="Theme.Material3.DayNight.NoActionBar">
+    <style name="Theme.Veradesk" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/vd_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">false</item>
         <item name="colorPrimary">@color/vd_primary</item>
         <item name="colorOnPrimary">@color/vd_on_primary</item>
         <item name="colorPrimaryContainer">@color/vd_primary_container</item>
         <item name="colorOnPrimaryContainer">@color/vd_on_primary_container</item>
-        <item name="colorSecondary">@color/vd_accent</item>
+        <item name="colorSecondary">@color/vd_secondary</item>
+        <item name="colorSurface">@color/vd_surface</item>
+        <item name="colorSurfaceVariant">@color/vd_elevated</item>
+        <item name="colorOnSurface">@color/vd_text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/vd_text_secondary</item>
+        <item name="colorOutline">@color/vd_border</item>
+        <item name="colorOutlineVariant">@color/vd_border</item>
+        <item name="android:colorBackground">@color/vd_background</item>
+        <item name="android:textColorPrimary">@color/vd_text_primary</item>
+        <item name="android:textColorSecondary">@color/vd_text_secondary</item>
+        <item name="materialButtonStyle">@style/Veradesk.Button</item>
+        <item name="materialCardViewStyle">@style/Veradesk.Card</item>
+    </style>
+
+    <style name="Veradesk.Card" parent="Widget.Material3.CardView.Elevated">
+        <item name="cardBackgroundColor">@color/vd_surface</item>
+        <item name="cardCornerRadius">16dp</item>
+        <item name="cardElevation">0dp</item>
+        <item name="strokeColor">@color/vd_border</item>
+        <item name="strokeWidth">1dp</item>
+    </style>
+
+    <style name="Veradesk.Button" parent="Widget.Material3.Button">
+        <item name="cornerRadius">24dp</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+    </style>
+
+    <style name="Veradesk.Button.Outlined" parent="Widget.Material3.Button.OutlinedButton">
+        <item name="cornerRadius">24dp</item>
+        <item name="android:minHeight">52dp</item>
+        <item name="strokeColor">@color/vd_border</item>
+        <item name="android:textColor">@color/vd_text_primary</item>
+    </style>
+
+    <style name="Veradesk.TextButton" parent="Widget.Material3.Button.TextButton">
+        <item name="android:textColor">@color/vd_text_secondary</item>
+    </style>
+
+    <style name="Veradesk.CheckRow" parent="TextAppearance.Material3.BodyMedium">
+        <item name="android:paddingVertical">10dp</item>
+        <item name="android:textColor">@color/vd_text_primary</item>
+        <item name="android:textSize">14sp</item>
+    </style>
+
+    <style name="Veradesk.Overline" parent="TextAppearance.Material3.LabelSmall">
+        <item name="android:textColor">@color/vd_text_secondary</item>
+        <item name="android:letterSpacing">0.08</item>
     </style>
 </resources>

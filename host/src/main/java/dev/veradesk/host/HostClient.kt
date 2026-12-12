@@ -229,6 +229,11 @@ class HostClient(
     fun getClipboard() = send(Frames.command(Cmd.CLIPBOARD_GET))
     fun setClipboard(value: String) = send(Frames.command(Cmd.CLIPBOARD_SET, JSONObject().put("text", value)))
     fun system(action: String) = send(Frames.command(Cmd.SYSTEM, JSONObject().put("action", action)))
+    fun wake() = send(Frames.command(Cmd.WAKE_DEVICE))
+    fun setDisplayPower(on: Boolean) = send(
+        Frames.command(Cmd.SET_DISPLAY_POWER, JSONObject().put("on", on))
+    )
+    fun requestKeyframe() = send(Frames.command(Cmd.REQUEST_KEYFRAME))
     fun ping() = send(Frames.command(Cmd.PING))
 
     private fun send(payload: ByteArray) {

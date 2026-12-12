@@ -23,6 +23,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -111,6 +112,7 @@ class SessionActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_session)
 
         tvTitle = findViewById(R.id.tvTitle)
@@ -134,6 +136,21 @@ class SessionActivity : AppCompatActivity() {
         miniImage = findViewById(R.id.miniImage)
         miniWave = findViewById(R.id.miniWave)
         miniLabel = findViewById(R.id.miniLabel)
+
+        val sessionRoot = findViewById<View>(R.id.sessionRoot)
+        val mainContent = findViewById<View>(R.id.mainContent)
+        ViewCompat.setOnApplyWindowInsetsListener(sessionRoot) { _, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            mainContent.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            overlayTopBar.setPadding(
+                dp(10) + bars.left,
+                dp(10) + bars.top,
+                dp(10) + bars.right,
+                dp(10)
+            )
+            cameraOverlayControls.setPadding(dp(8), dp(8), dp(8), dp(8) + bars.bottom)
+            insets
+        }
 
         val code = intent.getStringExtra(EXTRA_CODE)?.filterNot { it.isWhitespace() }?.uppercase().orEmpty()
         if (code.isEmpty()) {
@@ -193,6 +210,22 @@ class SessionActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnPower).setOnClickListener { client.key(26) }
         findViewById<Button>(R.id.btnVolDown).setOnClickListener { client.key(25) }
         findViewById<Button>(R.id.btnVolUp).setOnClickListener { client.key(24) }
+        findViewById<Button>(R.id.btnWake).setOnClickListener {
+            client.wake()
+            tvStatus.text = "Wake sent to device"
+        }
+        findViewById<Button>(R.id.btnScreenOff).setOnClickListener {
+            client.setDisplayPower(false)
+            tvStatus.text = "Display off requested"
+        }
+        findViewById<Button>(R.id.btnScreenOn).setOnClickListener {
+            client.setDisplayPower(true)
+            tvStatus.text = "Display on requested"
+        }
+        findViewById<Button>(R.id.btnKeyframe).setOnClickListener {
+            client.requestKeyframe()
+            tvStatus.text = "Requested a fresh keyframe"
+        }
         findViewById<Button>(R.id.btnSendText).setOnClickListener {
             val value = etText.text.toString()
             if (value.isNotEmpty()) {
@@ -618,6 +651,18 @@ class SessionActivity : AppCompatActivity() {
             "file_data" -> saveFile(data)
             "notifications" -> showNotifications(data)
             "clipboard" -> showClipboardResult(data)
+            "capture_mode" -> {
+                val mode = data.optString("mode")
+                if (mode.isNotEmpty()) tvStatus.text = "Capture: $mode"
+            }
+            "display_power" -> {
+                tvStatus.text = if (data.optBoolean("on")) "Display on" else "Display off"
+            }
+            "display_resize" -> {
+                val width = data.optInt("width")
+                val height = data.optInt("height")
+                if (width > 0 && height > 0) tvStatus.text = "Remote display ${width}×$height"
+            }
             "pong" -> Unit
         }
     }
@@ -895,6 +940,8 @@ class SessionActivity : AppCompatActivity() {
         systemAudio.stop()
         super.onDestroy()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 
     private fun toast(message: String) {
         Toast.makeText(this, message, Toast.LENGTH_SHORT).show()

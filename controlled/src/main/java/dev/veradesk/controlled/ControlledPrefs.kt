@@ -17,7 +17,7 @@ class ControlledPrefs(context: Context) {
         set(value) = prefs.edit().putString("relay_host", value).apply()
 
     var relayPort: Int
-        get() = prefs.getInt("relay_port", 45870)
+        get() = prefs.getInt("relay_port", DEFAULT_RELAY_PORT)
         set(value) = prefs.edit().putInt("relay_port", value).apply()
 
     var deviceName: String
@@ -28,7 +28,23 @@ class ControlledPrefs(context: Context) {
         get() = prefs.getBoolean("auto_setup_done", false)
         set(value) = prefs.edit().putBoolean("auto_setup_done", value).apply()
 
+    /** True once the guided wizard has been completed at least once. */
+    var setupCompleted: Boolean
+        get() = prefs.getBoolean("setup_completed", false)
+        set(value) = prefs.edit().putBoolean("setup_completed", value).apply()
+
+    /** Whether the user chose the root-backed flow or the standard fallback. */
+    var useRoot: Boolean
+        get() = prefs.getBoolean("use_root", true)
+        set(value) = prefs.edit().putBoolean("use_root", value).apply()
+
+    /** Install the boot autostart script when provisioning with root. */
+    var autoStartOnBoot: Boolean
+        get() = prefs.getBoolean("auto_start_boot", false)
+        set(value) = prefs.edit().putBoolean("auto_start_boot", value).apply()
+
     companion object {
         const val SERVER_PORT = 45871
+        const val DEFAULT_RELAY_PORT = 45870
     }
 }

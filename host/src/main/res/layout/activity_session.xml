@@ -1,9 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:id="@+id/sessionRoot"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="?android:attr/colorBackground">
+    android:background="@color/vd_background">
 
     <LinearLayout
         android:id="@+id/mainContent"
@@ -18,248 +19,324 @@
             android:orientation="horizontal"
             android:paddingHorizontal="14dp"
             android:paddingTop="10dp"
-            android:paddingBottom="4dp">
+            android:paddingBottom="8dp">
 
-            <TextView
-                android:id="@+id/tvTitle"
+            <LinearLayout
                 android:layout_width="0dp"
                 android:layout_height="wrap_content"
                 android:layout_weight="1"
-                android:text="Connecting…"
-                android:textAppearance="?attr/textAppearanceTitleMedium" />
+                android:orientation="vertical">
 
-            <Button
+                <TextView
+                    android:id="@+id/tvTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Connecting…"
+                    android:textColor="@color/vd_text_primary"
+                    android:textSize="20sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="Negotiating secure channel"
+                    android:textColor="@color/vd_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnDisconnect"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
                 android:text="Disconnect" />
         </LinearLayout>
 
-        <TextView
-            android:id="@+id/tvStatus"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:paddingHorizontal="14dp"
-            android:paddingBottom="6dp"
-            android:text="Negotiating secure channel"
-            android:textColor="?android:attr/textColorSecondary"
-            android:textSize="12sp" />
-
-        <dev.veradesk.host.RemoteScreenView
-            android:id="@+id/screenView"
+        <com.google.android.material.card.MaterialCardView
             android:layout_width="match_parent"
             android:layout_height="0dp"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginBottom="8dp"
             android:layout_weight="1"
-            android:background="#000000" />
+            app:cardBackgroundColor="#000000"
+            app:cardCornerRadius="18dp"
+            app:cardElevation="0dp"
+            app:strokeColor="@color/vd_border"
+            app:strokeWidth="1dp">
+
+            <dev.veradesk.host.RemoteScreenView
+                android:id="@+id/screenView"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:background="#000000" />
+        </com.google.android.material.card.MaterialCardView>
 
         <ImageView
             android:id="@+id/cameraView"
             android:layout_width="match_parent"
             android:layout_height="110dp"
+            android:layout_marginHorizontal="10dp"
+            android:layout_marginBottom="8dp"
             android:background="#000000"
             android:contentDescription="Remote camera preview"
             android:scaleType="fitCenter"
             android:visibility="gone" />
 
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:paddingHorizontal="8dp">
-
-                <Button
-                    android:id="@+id/btnScreen"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Screen" />
-
-                <Button
-                    android:id="@+id/btnMic"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Mic" />
-
-                <Button
-                    android:id="@+id/btnCamFront"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Front cam" />
-
-                <Button
-                    android:id="@+id/btnCamBack"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Rear cam" />
-
-                <Button
-                    android:id="@+id/btnCamOff"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Cam off" />
-            </LinearLayout>
-        </HorizontalScrollView>
-
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:scrollbars="none">
-
-            <LinearLayout
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:orientation="horizontal"
-                android:paddingHorizontal="8dp">
-
-                <Button
-                    android:id="@+id/btnHome"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Home" />
-
-                <Button
-                    android:id="@+id/btnBack"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Back" />
-
-                <Button
-                    android:id="@+id/btnRecents"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Recents" />
-
-                <Button
-                    android:id="@+id/btnPower"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Power" />
-
-                <Button
-                    android:id="@+id/btnVolDown"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Vol −" />
-
-                <Button
-                    android:id="@+id/btnVolUp"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Vol +" />
-            </LinearLayout>
-        </HorizontalScrollView>
-
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="10dp">
+            android:background="@color/vd_surface"
+            android:orientation="vertical"
+            android:paddingTop="6dp"
+            android:paddingBottom="8dp">
 
-            <EditText
-                android:id="@+id/etText"
-                android:layout_width="0dp"
+            <HorizontalScrollView
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_weight="1"
-                android:hint="Type on remote device"
-                android:importantForAutofill="no"
-                android:inputType="text"
-                android:maxLines="1" />
+                android:scrollbars="none">
 
-            <Button
-                android:id="@+id/btnSendText"
-                android:layout_width="wrap_content"
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScreen"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Screen" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnMic"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Mic" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCamFront"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Front cam" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCamBack"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Rear cam" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnCamOff"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Cam off" />
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:text="Send" />
-        </LinearLayout>
+                android:scrollbars="none">
 
-        <HorizontalScrollView
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:scrollbars="none">
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHome"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Home" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnBack"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Back" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnRecents"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Recents" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnPower"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Power" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnWake"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Wake" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScreenOff"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Screen off" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnScreenOn"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Screen on" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnKeyframe"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Keyframe" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnVolDown"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Vol −" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnVolUp"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Vol +" />
+                </LinearLayout>
+            </HorizontalScrollView>
 
             <LinearLayout
-                android:layout_width="wrap_content"
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="center_vertical"
                 android:orientation="horizontal"
-                android:paddingHorizontal="8dp">
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="4dp">
 
-                <Button
-                    android:id="@+id/btnInfo"
-                    style="?attr/materialButtonOutlinedStyle"
+                <com.google.android.material.textfield.TextInputLayout
+                    style="@style/Widget.Material3.TextInputLayout.OutlinedBox.Dense"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:hint="Type on remote device">
+
+                    <com.google.android.material.textfield.TextInputEditText
+                        android:id="@+id/etText"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:importantForAutofill="no"
+                        android:inputType="text"
+                        android:maxLines="1" />
+                </com.google.android.material.textfield.TextInputLayout>
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnSendText"
+                    style="@style/Veradesk.Button.Compact"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Device info" />
-
-                <Button
-                    android:id="@+id/btnApps"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Apps" />
-
-                <Button
-                    android:id="@+id/btnFiles"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Files" />
-
-                <Button
-                    android:id="@+id/btnNotifications"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Notifications" />
-
-                <Button
-                    android:id="@+id/btnClipboard"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="Clipboard" />
-
-                <Button
-                    android:id="@+id/btnSystem"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="wrap_content"
-                    android:layout_margin="4dp"
-                    android:text="System" />
+                    android:layout_marginStart="8dp"
+                    android:text="Send" />
             </LinearLayout>
-        </HorizontalScrollView>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="8dp">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnInfo"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Device info" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnApps"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Apps" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnFiles"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Files" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnNotifications"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Notifications" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnClipboard"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="Clipboard" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnSystem"
+                        style="@style/Veradesk.Button.Compact"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_margin="3dp"
+                        android:text="System" />
+                </LinearLayout>
+            </HorizontalScrollView>
+        </LinearLayout>
     </LinearLayout>
 
     <FrameLayout
@@ -296,7 +373,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_gravity="top"
-            android:background="#99000000"
+            android:background="#CC0D0F14"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:padding="10dp">
@@ -308,26 +385,28 @@
                 android:layout_weight="1"
                 android:text="Remote screen"
                 android:textColor="#FFFFFF"
-                android:textAppearance="?attr/textAppearanceTitleSmall" />
+                android:textSize="14sp"
+                android:textStyle="bold" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnOverlayAudio"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:text="Mute audio" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnMinimize"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="6dp"
                 android:text="Minimize" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnOverlayStop"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:text="Stop" />
@@ -338,29 +417,30 @@
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_gravity="bottom|center_horizontal"
-            android:background="#99000000"
+            android:background="#CC0D0F14"
             android:orientation="horizontal"
             android:padding="8dp"
             android:visibility="gone">
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFullFront"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_margin="4dp"
                 android:text="Front" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFullBack"
-                style="?attr/materialButtonOutlinedStyle"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_margin="4dp"
                 android:text="Rear" />
 
-            <Button
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnFullCamOff"
+                style="@style/Veradesk.Button.Compact"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_margin="4dp"
@@ -370,12 +450,12 @@
 
     <com.google.android.material.card.MaterialCardView
         android:id="@+id/miniCard"
+        style="@style/Veradesk.Card"
         android:layout_width="210dp"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom|end"
         android:layout_margin="12dp"
         android:visibility="gone"
-        app:cardCornerRadius="14dp"
         app:cardElevation="10dp">
 
         <LinearLayout
@@ -415,23 +495,22 @@
                     android:layout_height="wrap_content"
                     android:layout_weight="1"
                     android:text="Remote screen"
+                    android:textColor="@color/vd_text_primary"
                     android:textSize="12sp" />
 
-                <Button
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/miniExpand"
-                    style="?attr/materialButtonOutlinedStyle"
+                    style="@style/Veradesk.Button.Compact"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:minWidth="0dp"
                     android:text="Open" />
 
-                <Button
+                <com.google.android.material.button.MaterialButton
                     android:id="@+id/miniClose"
-                    style="?attr/materialButtonOutlinedStyle"
+                    style="@style/Veradesk.Button.Compact"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
                     android:layout_marginStart="4dp"
-                    android:minWidth="0dp"
                     android:text="Stop" />
             </LinearLayout>
         </LinearLayout>

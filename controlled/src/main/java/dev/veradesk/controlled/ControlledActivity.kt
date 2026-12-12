@@ -5,104 +5,130 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
 import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
-import android.widget.Button
-import android.widget.CheckBox
-import android.widget.EditText
-import android.widget.Switch
+import android.view.View
+import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
+import android.widget.ViewFlipper
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.bottomnavigation.BottomNavigationView
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.EncodeHintType
+import com.google.zxing.qrcode.QRCodeWriter
 import dev.veradesk.core.Capability
 import dev.veradesk.core.CapabilityStore
-import dev.veradesk.core.Identity
 import dev.veradesk.core.PairingInvite
 import dev.veradesk.core.PairingStore
 import dev.veradesk.core.Role
 import dev.veradesk.core.SessionLog
+import org.json.JSONObject
 import java.net.Inet4Address
 import java.net.NetworkInterface
 
 class ControlledActivity : AppCompatActivity() {
 
-    private lateinit var tvRootStatus: TextView
-    private lateinit var tvVariant: TextView
-    private lateinit var btnGrantRoot: Button
-    private lateinit var btnSetupAll: Button
-    private lateinit var tvCode: TextView
-    private lateinit var tvScreenConsent: TextView
-    private lateinit var tvServiceStatus: TextView
-    private lateinit var tvEndpoint: TextView
-    private lateinit var tvNotificationAccess: TextView
-    private lateinit var tvPermissionStatus: TextView
+    private lateinit var rootContainer: View
+    private lateinit var setupContainer: View
+    private lateinit var dashboardContainer: View
+    private lateinit var stepFlipper: ViewFlipper
+    private lateinit var tvStepLabel: TextView
+    private lateinit var setupProgress: View
+
+    private lateinit var tvRootBadge: TextView
+    private lateinit var tvRootDetail: TextView
+    private lateinit var rowRoot: TextView
+    private lateinit var rowPermissions: TextView
+    private lateinit var rowAppOps: TextView
+    private lateinit var rowBattery: TextView
+    private lateinit var rowDaemon: TextView
+    private lateinit var tvPermissionSummary: TextView
+    private lateinit var btnGrantEverything: MaterialButton
+    private lateinit var btnRetryRoot: MaterialButton
+    private lateinit var btnOpenRootManager: MaterialButton
+    private lateinit var btnContinueWithoutRoot: MaterialButton
+
+    private lateinit var toggleNetwork: com.google.android.material.button.MaterialButtonToggleGroup
+    private lateinit var cardLan: View
+    private lateinit var groupRelay: View
+    private lateinit var tvLanInfo: TextView
+    private lateinit var etRelayHost: android.widget.EditText
+    private lateinit var etRelayPort: android.widget.EditText
     private lateinit var tvRoom: TextView
+    private lateinit var switchAutostart: MaterialSwitch
+    private lateinit var btnStartAgentContinue: MaterialButton
+
+    private lateinit var qrImage: ImageView
+    private lateinit var tvCode: TextView
+    private lateinit var btnCopyInvite: MaterialButton
+
+    private lateinit var homeTab: View
+    private lateinit var permissionsTab: View
+    private lateinit var logsTab: View
+    private lateinit var bottomNav: BottomNavigationView
+
+    private lateinit var tvHeroDot: TextView
+    private lateinit var tvHeroTitle: TextView
+    private lateinit var tvHeroSubtitle: TextView
+    private lateinit var tvCaptureMode: TextView
+    private lateinit var btnStartStop: MaterialButton
+    private lateinit var btnDisconnectHost: MaterialButton
+    private lateinit var tvQuickCode: TextView
+    private lateinit var tvEndpoint: TextView
+
+    private lateinit var switchBootAutostart: MaterialSwitch
+    private lateinit var switchAutoScroll: MaterialSwitch
     private lateinit var tvLog: TextView
-    private lateinit var cbRelay: CheckBox
-    private lateinit var etRelayHost: EditText
-    private lateinit var etRelayPort: EditText
 
     private lateinit var prefs: ControlledPrefs
     private lateinit var pairing: PairingStore
     private lateinit var capabilities: CapabilityStore
     private lateinit var rootManager: RootManager
+    private lateinit var provisioner: RootProvisioner
 
     private val main = Handler(Looper.getMainLooper())
-    private var screenAuthorized = false
-    private var serviceSeenRunning = false
+    private var currentStep = 0
+    private var provisioning = false
     private var consentInFlight = false
-    private var projectionMisses = 0
 
     private val logListener: (String) -> Unit = { line ->
-        runOnUiThread { if (::tvLog.isInitialized) tvLog.append("$line\n") }
+        runOnUiThread {
+            if (::tvLog.isInitialized) {
+                tvLog.append("$line\n")
+                if (::switchAutoScroll.isInitialized && switchAutoScroll.isChecked) {
+                    (tvLog.parent as? View)?.let { parent ->
+                        (parent.parent as? android.widget.ScrollView)?.fullScroll(View.FOCUS_DOWN)
+                    }
+                }
+            }
+        }
     }
 
     private val poller = object : Runnable {
         override fun run() {
-            if (::tvServiceStatus.isInitialized) {
-                tvServiceStatus.text = if (ControlService.serviceRunning) {
-                    "Agent is running • listening on ${ControlledPrefs.SERVER_PORT}"
-                } else {
-                    "Agent is stopped"
-                }
-                if (ControlService.serviceRunning) {
-                    serviceSeenRunning = true
-                } else if (serviceSeenRunning) {
-                    serviceSeenRunning = false
-                    if (screenAuthorized) {
-                        screenAuthorized = false
-                        tvScreenConsent.text = "Screen access ended with the last session. Tap Allow screen sharing again."
-                    }
-                }
-                if (ControlService.projectionReady) {
-                    projectionMisses = 0
-                    screenAuthorized = true
-                    tvScreenConsent.text = "Screen and system audio are ready for this session."
-                } else if (screenAuthorized) {
-                    projectionMisses++
-                    if (projectionMisses >= 2) {
-                        projectionMisses = 0
-                        screenAuthorized = false
-                        tvScreenConsent.text = "Screen access ended. Tap Allow screen sharing to allow it again."
-                    } else {
-                        tvScreenConsent.text = "Activating screen and system audio…"
-                    }
-                }
-            }
-            main.postDelayed(this, 1500)
+            refreshLiveState()
+            main.postDelayed(this, 1200)
         }
     }
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        updatePermissionStatus()
-        updateNotificationAccess()
+        updatePermissionSummary()
+        Snackbar.make(rootContainer, "Permission prompts finished", Snackbar.LENGTH_SHORT).show()
     }
 
     private val screenConsentLauncher = registerForActivityResult(
@@ -112,59 +138,261 @@ class ControlledActivity : AppCompatActivity() {
         val data = result.data
         if (result.resultCode == RESULT_OK && data != null) {
             ControlService.projection(this, result.resultCode, data)
-            screenAuthorized = true
-            tvScreenConsent.text = "Screen and system audio are allowed for this session. " +
-                "Allow again if the agent stops."
-            toast("Screen sharing allowed")
+            Snackbar.make(rootContainer, "Screen sharing allowed", Snackbar.LENGTH_SHORT).show()
         } else {
-            screenAuthorized = false
-            tvScreenConsent.text = "Screen access was not allowed. Android always asks for this " +
-                "confirmation; tap Allow screen sharing to try again."
-            toast("Screen sharing was not allowed")
+            Snackbar.make(
+                rootContainer,
+                "Screen access was not allowed. You can retry from the dashboard.",
+                Snackbar.LENGTH_LONG
+            ).show()
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_controlled)
 
         prefs = ControlledPrefs(this)
         pairing = PairingStore(this, Role.CONTROLLED)
         capabilities = CapabilityStore(this)
         rootManager = RootManager(this)
+        provisioner = RootProvisioner(this, rootManager)
 
-        tvRootStatus = findViewById(R.id.tvRootStatus)
-        tvVariant = findViewById(R.id.tvVariant)
-        btnGrantRoot = findViewById(R.id.btnGrantRoot)
-        btnSetupAll = findViewById(R.id.btnSetupAll)
-        tvCode = findViewById(R.id.tvCode)
-        tvScreenConsent = findViewById(R.id.tvScreenConsent)
-        tvServiceStatus = findViewById(R.id.tvServiceStatus)
-        tvEndpoint = findViewById(R.id.tvEndpoint)
-        tvNotificationAccess = findViewById(R.id.tvNotificationAccess)
-        tvPermissionStatus = findViewById(R.id.tvPermissionStatus)
-        tvRoom = findViewById(R.id.tvRoom)
-        tvLog = findViewById(R.id.tvLog)
-        cbRelay = findViewById(R.id.cbRelay)
+        bindViews()
+        applyInsets()
+        bindStepOne()
+        bindStepTwo()
+        bindStepThree()
+        bindDashboard()
+        bindCapabilities()
+
+        tvLog.text = SessionLog.snapshot()
+        SessionLog.addListener(logListener)
+
+        if (prefs.setupCompleted) {
+            showDashboard()
+        } else {
+            showWizard(0)
+        }
+        renderRootBadge()
+        updatePermissionSummary()
+
+        main.postDelayed(poller, 600)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshLiveState()
+        updatePermissionSummary()
+    }
+
+    override fun onDestroy() {
+        SessionLog.removeListener(logListener)
+        main.removeCallbacks(poller)
+        super.onDestroy()
+    }
+
+    private fun bindViews() {
+        rootContainer = findViewById(R.id.rootContainer)
+        setupContainer = findViewById(R.id.setupContainer)
+        dashboardContainer = findViewById(R.id.dashboardContainer)
+        stepFlipper = findViewById(R.id.stepFlipper)
+        tvStepLabel = findViewById(R.id.tvStepLabel)
+        setupProgress = findViewById(R.id.setupProgress)
+
+        tvRootBadge = findViewById(R.id.tvRootBadge)
+        tvRootDetail = findViewById(R.id.tvRootDetail)
+        rowRoot = findViewById(R.id.rowRoot)
+        rowPermissions = findViewById(R.id.rowPermissions)
+        rowAppOps = findViewById(R.id.rowAppOps)
+        rowBattery = findViewById(R.id.rowBattery)
+        rowDaemon = findViewById(R.id.rowDaemon)
+        tvPermissionSummary = findViewById(R.id.tvPermissionSummary)
+        btnGrantEverything = findViewById(R.id.btnGrantEverything)
+        btnRetryRoot = findViewById(R.id.btnRetryRoot)
+        btnOpenRootManager = findViewById(R.id.btnOpenRootManager)
+        btnContinueWithoutRoot = findViewById(R.id.btnContinueWithoutRoot)
+
+        toggleNetwork = findViewById(R.id.toggleNetwork)
+        cardLan = findViewById(R.id.cardLan)
+        groupRelay = findViewById(R.id.groupRelay)
+        tvLanInfo = findViewById(R.id.tvLanInfo)
         etRelayHost = findViewById(R.id.etRelayHost)
         etRelayPort = findViewById(R.id.etRelayPort)
+        tvRoom = findViewById(R.id.tvRoom)
+        switchAutostart = findViewById(R.id.switchAutostart)
+        btnStartAgentContinue = findViewById(R.id.btnStartAgentContinue)
 
-        tvCode.text = prettyCode(pairing.pairingCode)
-        tvRoom.text = pairing.relayRoom
+        qrImage = findViewById(R.id.qrImage)
+        tvCode = findViewById(R.id.tvCode)
+        btnCopyInvite = findViewById(R.id.btnCopyInvite)
+
+        homeTab = findViewById(R.id.homeTab)
+        permissionsTab = findViewById(R.id.permissionsTab)
+        logsTab = findViewById(R.id.logsTab)
+        bottomNav = findViewById(R.id.bottomNav)
+
+        tvHeroDot = findViewById(R.id.tvHeroDot)
+        tvHeroTitle = findViewById(R.id.tvHeroTitle)
+        tvHeroSubtitle = findViewById(R.id.tvHeroSubtitle)
+        tvCaptureMode = findViewById(R.id.tvCaptureMode)
+        btnStartStop = findViewById(R.id.btnStartStop)
+        btnDisconnectHost = findViewById(R.id.btnDisconnectHost)
+        tvQuickCode = findViewById(R.id.tvQuickCode)
+        tvEndpoint = findViewById(R.id.tvEndpoint)
+
+        switchBootAutostart = findViewById(R.id.switchBootAutostart)
+        switchAutoScroll = findViewById(R.id.switchAutoScroll)
+        tvLog = findViewById(R.id.tvLog)
+    }
+
+    private fun applyInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime()
+            )
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
+    private fun bindStepOne() {
+        btnGrantEverything.setOnClickListener { runProvisioning() }
+        btnRetryRoot.setOnClickListener { runProbe() }
+        btnOpenRootManager.setOnClickListener {
+            if (!rootManager.openManager()) {
+                Snackbar.make(rootContainer, "Root manager app could not be opened", Snackbar.LENGTH_SHORT).show()
+            }
+        }
+        btnContinueWithoutRoot.setOnClickListener {
+            prefs.useRoot = false
+            requestStandardPermissions()
+        }
+    }
+
+    private fun bindStepTwo() {
         etRelayHost.setText(prefs.relayHost)
         etRelayPort.setText(prefs.relayPort.toString())
-        cbRelay.isChecked = prefs.relayEnabled
-        cbRelay.setOnCheckedChangeListener { _, checked ->
-            prefs.relayEnabled = checked
-            saveRelaySettings()
-            if (ControlService.serviceRunning) ControlService.reload(this)
+        tvRoom.text = pairing.relayRoom
+        switchAutostart.isChecked = prefs.autoStartOnBoot
+
+        toggleNetwork.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val relay = checkedId == R.id.btnRelay
+            cardLan.visibility = if (relay) View.GONE else View.VISIBLE
+            groupRelay.visibility = if (relay) View.VISIBLE else View.GONE
+            prefs.relayEnabled = relay
         }
-        findViewById<Button>(R.id.btnApplyRelay).setOnClickListener {
-            saveRelaySettings()
-            if (ControlService.serviceRunning) ControlService.reload(this)
-            toast("Relay settings applied")
+        toggleNetwork.check(if (prefs.relayEnabled) R.id.btnRelay else R.id.btnLan)
+        cardLan.visibility = if (prefs.relayEnabled) View.GONE else View.VISIBLE
+        groupRelay.visibility = if (prefs.relayEnabled) View.VISIBLE else View.GONE
+        tvLanInfo.text = "LAN · ${localAddress()}:${ControlledPrefs.SERVER_PORT}"
+
+        findViewById<MaterialButton>(R.id.btnRegenRoom).setOnClickListener {
+            pairing.relayRoom = PairingStore.newCode(8)
+            tvRoom.text = pairing.relayRoom
+        }
+        switchAutostart.setOnCheckedChangeListener { _, checked -> prefs.autoStartOnBoot = checked }
+        btnStartAgentContinue.setOnClickListener { startAgentAndContinue() }
+    }
+
+    private fun bindStepThree() {
+        findViewById<MaterialButton>(R.id.btnRegenCode).setOnClickListener {
+            pairing.regenerateCode()
+            renderPairingCard()
+        }
+        btnCopyInvite.setOnClickListener {
+            copyText("Connection invite", buildInvite())
+        }
+        findViewById<MaterialButton>(R.id.btnShareInvite).setOnClickListener { shareInvite() }
+        findViewById<MaterialButton>(R.id.btnGoDashboard).setOnClickListener {
+            prefs.setupCompleted = true
+            showDashboard()
+        }
+    }
+
+    private fun bindDashboard() {
+        bottomNav.setOnItemSelectedListener { item ->
+            when (item.itemId) {
+                R.id.tab_home -> selectTab(0)
+                R.id.tab_permissions -> selectTab(1)
+                R.id.tab_logs -> selectTab(2)
+            }
+            true
+        }
+        bottomNav.selectedItemId = R.id.tab_home
+        selectTab(0)
+
+        btnStartStop.setOnClickListener {
+            if (ControlService.serviceRunning) {
+                ControlService.stop(this)
+                Snackbar.make(rootContainer, "Stopping the agent", Snackbar.LENGTH_SHORT).show()
+            } else {
+                if (!prefs.useRoot) {
+                    requestStandardPermissions()
+                    requestScreenConsent()
+                }
+                ControlService.start(this)
+                Snackbar.make(rootContainer, "Starting the agent", Snackbar.LENGTH_SHORT).show()
+            }
+            main.postDelayed({ refreshLiveState() }, 700)
+        }
+        btnDisconnectHost.setOnClickListener {
+            ControlService.disconnect(this)
+            Snackbar.make(rootContainer, "Host disconnected", Snackbar.LENGTH_SHORT).show()
+        }
+        findViewById<MaterialButton>(R.id.btnQuickCopy).setOnClickListener {
+            copyText("Connection invite", buildInvite())
+        }
+        val showQr = View.OnClickListener { showQrDialog() }
+        findViewById<MaterialButton>(R.id.btnShowQr).setOnClickListener(showQr)
+
+        findViewById<MaterialButton>(R.id.btnReverify).setOnClickListener {
+            if (prefs.useRoot) {
+                runProvisioning(fromDashboard = true)
+            } else {
+                requestStandardPermissions()
+                requestScreenConsent()
+            }
+        }
+        switchBootAutostart.setOnCheckedChangeListener { _, checked ->
+            prefs.autoStartOnBoot = checked
+            Thread {
+                val ok = if (checked) provisioner.installBootScript() else provisioner.removeBootScript()
+                runOnUiThread {
+                    Snackbar.make(
+                        rootContainer,
+                        if (ok) "Boot autostart ${if (checked) "installed" else "removed"}" else "Boot autostart change failed",
+                        Snackbar.LENGTH_SHORT
+                    ).show()
+                }
+            }.start()
+        }
+        findViewById<MaterialButton>(R.id.btnRelaySettings).setOnClickListener {
+            showWizard(1)
+        }
+        findViewById<MaterialButton>(R.id.btnForgetHelpers).setOnClickListener {
+            pairing.resetPairings()
+            tvCode.text = prettyCode(pairing.pairingCode)
+            tvRoom.text = pairing.relayRoom
+            Snackbar.make(rootContainer, "Remembered helpers cleared", Snackbar.LENGTH_SHORT).show()
+        }
+        findViewById<MaterialButton>(R.id.btnReopenWizard).setOnClickListener {
+            prefs.setupCompleted = false
+            showWizard(0)
         }
 
+        findViewById<MaterialButton>(R.id.btnCopyLogs).setOnClickListener {
+            copyText("Logs", SessionLog.snapshot())
+        }
+        findViewById<MaterialButton>(R.id.btnClearLogs).setOnClickListener {
+            tvLog.text = ""
+        }
+        switchAutoScroll.isChecked = true
+    }
+
+    private fun bindCapabilities() {
         bindCapability(findViewById(R.id.chkScreen), Capability.SCREEN)
         bindCapability(findViewById(R.id.chkScreenAudio), Capability.SCREEN_AUDIO)
         bindCapability(findViewById(R.id.chkInput), Capability.INPUT)
@@ -175,81 +403,9 @@ class ControlledActivity : AppCompatActivity() {
         bindCapability(findViewById(R.id.chkSystem), Capability.SYSTEM)
         bindCapability(findViewById(R.id.chkNotifications), Capability.NOTIFICATIONS)
         bindCapability(findViewById(R.id.chkClipboard), Capability.CLIPBOARD)
-
-        findViewById<Button>(R.id.btnNewCode).setOnClickListener {
-            pairing.regenerateCode()
-            tvCode.text = prettyCode(pairing.pairingCode)
-            toast("New pairing code generated")
-        }
-        findViewById<Button>(R.id.btnResetPairings).setOnClickListener {
-            pairing.resetPairings()
-            tvCode.text = prettyCode(pairing.pairingCode)
-            tvRoom.text = pairing.relayRoom
-            toast("Remembered hosts and room reset")
-        }
-        findViewById<Button>(R.id.btnCopyCode).setOnClickListener {
-            copyText("Pairing code", pairing.pairingCode)
-        }
-        findViewById<Button>(R.id.btnCopyInvite).setOnClickListener {
-            copyText("Veradesk invite", buildInvite())
-        }
-        findViewById<Button>(R.id.btnShareInvite).setOnClickListener { shareInvite() }
-
-        btnGrantRoot.setOnClickListener { grantRoot() }
-        btnSetupAll.setOnClickListener { setupEverything() }
-        findViewById<Button>(R.id.btnScreenConsent).setOnClickListener { requestScreenConsentIfNeeded() }
-        findViewById<Button>(R.id.btnStartService).setOnClickListener { startService() }
-        findViewById<Button>(R.id.btnStopService).setOnClickListener {
-            ControlService.stop(this)
-            serviceSeenRunning = false
-            screenAuthorized = false
-            consentInFlight = false
-            tvScreenConsent.text = "Screen access ends with the agent. Allow it again before the next session."
-            toast("Stopping the agent")
-        }
-        findViewById<Button>(R.id.btnNotificationAccess).setOnClickListener { enableNotificationAccess() }
-
-        tvEndpoint.text = "This device: ${localAddress()}:${ControlledPrefs.SERVER_PORT} • " +
-            "relay room ${pairing.relayRoom}"
-        tvLog.text = SessionLog.snapshot()
-        SessionLog.addListener(logListener)
-        updateNotificationAccess()
-        updatePermissionStatus()
-        renderRootAvailability()
-
-        main.postDelayed(poller, 500)
-        main.postDelayed({
-            requestAllPermissions()
-            if (!prefs.autoSetupDone) {
-                prefs.autoSetupDone = true
-                runAutomaticSetup()
-            }
-        }, 600)
     }
 
-    override fun onResume() {
-        super.onResume()
-        updateNotificationAccess()
-        updatePermissionStatus()
-        tvServiceStatus.text = if (ControlService.serviceRunning) {
-            "Agent is running • listening on ${ControlledPrefs.SERVER_PORT}"
-        } else {
-            "Agent is stopped"
-        }
-    }
-
-    override fun onPause() {
-        saveRelaySettings()
-        super.onPause()
-    }
-
-    override fun onDestroy() {
-        SessionLog.removeListener(logListener)
-        main.removeCallbacks(poller)
-        super.onDestroy()
-    }
-
-    private fun bindCapability(view: Switch, capability: String) {
+    private fun bindCapability(view: MaterialSwitch, capability: String) {
         view.isChecked = capabilities.isEnabled(capability)
         view.setOnCheckedChangeListener { _, checked ->
             capabilities.setEnabled(capability, checked)
@@ -257,76 +413,295 @@ class ControlledActivity : AppCompatActivity() {
         }
     }
 
-    private fun renderRootAvailability() {
-        val binary = rootManager.suBinary()
-        if (binary == null) {
-            tvRootStatus.text = "No root manager detected"
-            tvVariant.text = "Root is optional. Without it you can still allow camera and " +
-                "microphone with the normal Android prompts."
-        } else {
-            tvRootStatus.text = "Root manager found — authorization not checked"
-            tvVariant.text = "$binary • tap Grant all permissions to authorize once"
+    private fun showWizard(index: Int) {
+        setupContainer.visibility = View.VISIBLE
+        dashboardContainer.visibility = View.GONE
+        currentStep = index.coerceIn(0, 2)
+        stepFlipper.displayedChild = currentStep
+        tvStepLabel.text = "Step ${currentStep + 1} of 3"
+        (setupProgress as? com.google.android.material.progressindicator.LinearProgressIndicator)
+            ?.setProgressCompat(currentStep + 1, true)
+        when (currentStep) {
+            0 -> renderRootBadge()
+            1 -> {
+                tvLanInfo.text = "LAN · ${localAddress()}:${ControlledPrefs.SERVER_PORT}"
+                groupRelay.visibility = if (prefs.relayEnabled) View.VISIBLE else View.GONE
+                cardLan.visibility = if (prefs.relayEnabled) View.GONE else View.VISIBLE
+            }
+            2 -> renderPairingCard()
         }
     }
 
-    private fun grantRoot() {
-        btnGrantRoot.isEnabled = false
-        btnGrantRoot.text = "Requesting root…"
+    private fun showDashboard() {
+        setupContainer.visibility = View.GONE
+        dashboardContainer.visibility = View.VISIBLE
+        tvCode.text = prettyCode(pairing.pairingCode)
+        tvQuickCode.text = prettyCode(pairing.pairingCode)
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+        refreshLiveState()
         Thread {
-            val status = rootManager.grantAll()
+            val installed = runCatching { provisioner.isBootScriptInstalled() }.getOrDefault(false)
             runOnUiThread {
-                btnGrantRoot.isEnabled = true
-                btnGrantRoot.text = "Grant all permissions"
-                renderRoot(status)
-                updateNotificationAccess()
-                updatePermissionStatus()
-                if (status.granted && ControlService.serviceRunning) ControlService.refreshTypes(this)
-                toast(status.detail)
+                switchBootAutostart.isChecked = installed
+                prefs.autoStartOnBoot = installed
             }
         }.start()
     }
 
-    private fun renderRoot(status: RootManager.RootStatus) {
-        tvRootStatus.text = if (status.granted) "Root permissions granted" else "Root not granted"
-        tvVariant.text = "${status.variant} • ${status.detail}"
+    private fun selectTab(index: Int) {
+        homeTab.visibility = if (index == 0) View.VISIBLE else View.GONE
+        permissionsTab.visibility = if (index == 1) View.VISIBLE else View.GONE
+        logsTab.visibility = if (index == 2) View.VISIBLE else View.GONE
     }
 
-    private fun runAutomaticSetup() {
-        toast("Finishing automatic setup…")
-        requestAllPermissions()
-        Thread {
-            val status = if (rootManager.suBinary() != null) {
-                rootManager.grantAll()
+    private fun refreshLiveState() {
+        if (!::tvHeroTitle.isInitialized) return
+        val running = ControlService.serviceRunning
+        val host = ControlService.connectedHost
+        val capture = ControlService.captureMode
+        val daemon = ControlService.daemonHealthy
+
+        when {
+            host != null -> {
+                tvHeroDot.setTextColor(getColor(R.color.vd_primary))
+                tvHeroTitle.text = "Connected · $host"
+                tvHeroSubtitle.text = "Encrypted session active. The host can use the enabled capabilities."
+            }
+            running -> {
+                tvHeroDot.setTextColor(getColor(R.color.vd_success))
+                tvHeroTitle.text = "Agent Running · Waiting for host"
+                tvHeroSubtitle.text = "Listening on port ${ControlledPrefs.SERVER_PORT}. Share your invite to connect."
+            }
+            else -> {
+                tvHeroDot.setTextColor(getColor(R.color.vd_warning))
+                tvHeroTitle.text = "Agent Stopped"
+                tvHeroSubtitle.text = "Start the agent to let a trusted host connect."
+            }
+        }
+        btnStartStop.text = if (running) "Stop Agent" else "Start Agent"
+        btnDisconnectHost.visibility = if (host != null) View.VISIBLE else View.GONE
+        tvCaptureMode.text = when {
+            daemon && capture == "root" -> "Capture: Root Daemon · Lock-screen ready"
+            daemon -> "Capture: Root Daemon · ready"
+            running && prefs.useRoot -> "Capture: starting privileged daemon…"
+            running -> "Capture: MediaProjection fallback"
+            else -> "Capture: idle"
+        }
+        tvQuickCode.text = prettyCode(pairing.pairingCode)
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+
+        if (!provisioning) {
+            when {
+                daemon -> setRow(rowDaemon, "Root capture & input daemon", RowState.OK, "")
+                running && prefs.useRoot -> setRow(rowDaemon, "Root capture & input daemon", RowState.RUNNING, "")
+                else -> setRow(rowDaemon, "Root capture & input daemon", RowState.PENDING, "")
+            }
+        }
+        updatePermissionSummary()
+    }
+
+    private fun renderRootBadge() {
+        val manager = rootManager.detectManager()
+        if (manager != null) {
+            tvRootBadge.text = "${manager.label} Detected"
+            if (RootManager.authorized) {
+                tvRootDetail.text = "Root is granted. You can provision everything silently."
+                btnRetryRoot.visibility = View.GONE
+                btnOpenRootManager.visibility = View.GONE
             } else {
-                RootManager.RootStatus(
-                    false,
-                    "None",
-                    "No root manager. Android prompts will be used for camera and microphone."
-                )
+                tvRootDetail.text = "Superuser not yet enabled for Veradesk Controlled. Open ${manager.label}, grant root, then tap Retry."
+                btnRetryRoot.visibility = View.VISIBLE
+                btnOpenRootManager.visibility = View.VISIBLE
             }
-            if (rootManager.suBinary() != null) {
-                rootManager.exec(
-                    "cmd notification allow_listener $packageName/.VeradeskNotificationListener",
-                    8_000
-                )
-            }
+        } else {
+            tvRootBadge.text = "No Root Detected"
+            tvRootDetail.text = "No Magisk, KernelSU, KernelSU Next or APatch package was found. Use Continue without root."
+            btnRetryRoot.visibility = View.GONE
+            btnOpenRootManager.visibility = View.GONE
+        }
+    }
+
+    private fun runProbe() {
+        btnRetryRoot.isEnabled = false
+        Thread {
+            val status = rootManager.probe()
             runOnUiThread {
-                renderRoot(status)
-                updateNotificationAccess()
-                updatePermissionStatus()
-                if (!ControlService.serviceRunning) ControlService.start(this)
-                main.postDelayed({ requestScreenConsentIfNeeded() }, 800)
+                btnRetryRoot.isEnabled = true
+                renderRootBadge()
+                setRow(rowRoot, "Root superuser access", if (status.granted) RowState.OK else RowState.ERROR, status.detail)
+                if (status.granted) {
+                    btnGrantEverything.performClick()
+                } else {
+                    Snackbar.make(rootContainer, status.detail, Snackbar.LENGTH_LONG).show()
+                }
             }
         }.start()
     }
 
-    private fun setupEverything() {
-        prefs.autoSetupDone = true
-        runAutomaticSetup()
+    private fun runProvisioning(fromDashboard: Boolean = false) {
+        if (provisioning) return
+        provisioning = true
+        btnGrantEverything.isEnabled = false
+        btnGrantEverything.text = "Granting everything…"
+        prefs.useRoot = true
+        setRow(rowRoot, "Root superuser access", RowState.RUNNING, "")
+        setRow(rowPermissions, "Runtime permissions", RowState.PENDING, "")
+        setRow(rowAppOps, "System AppOps & notification listener", RowState.PENDING, "")
+        setRow(rowBattery, "Battery / Doze exemption", RowState.PENDING, "")
+        setRow(rowDaemon, "Root capture & input daemon", RowState.PENDING, "")
+
+        Thread {
+            val result = provisioner.grantEverything(
+                installBootScript = prefs.autoStartOnBoot
+            ) { update -> runOnUiThread { renderUpdate(update) } }
+
+            runOnUiThread { renderRootBadge() }
+
+            if (!result.granted) {
+                runOnUiThread {
+                    provisioning = false
+                    btnGrantEverything.isEnabled = true
+                    btnGrantEverything.text = "Grant Everything Permanently"
+                    Snackbar.make(rootContainer, result.detail, Snackbar.LENGTH_LONG).show()
+                }
+                return@Thread
+            }
+
+            if (!ControlService.serviceRunning) ControlService.start(this)
+            val daemonReady = waitForDaemon(8_000)
+            runOnUiThread {
+                if (daemonReady) {
+                    setRow(rowDaemon, "Root capture & input daemon", RowState.OK, "Healthy")
+                } else {
+                    setRow(
+                        rowDaemon,
+                        "Root capture & input daemon",
+                        RowState.ERROR,
+                        "Unavailable — MediaProjection fallback will be used"
+                    )
+                }
+                provisioning = false
+                btnGrantEverything.isEnabled = true
+                btnGrantEverything.text = "Grant Everything Permanently"
+                updatePermissionSummary()
+                if (!fromDashboard) {
+                    main.postDelayed({ showStep2AfterGrant() }, 500)
+                } else {
+                    Snackbar.make(rootContainer, "Access re-verified", Snackbar.LENGTH_SHORT).show()
+                }
+            }
+        }.start()
     }
 
-    private fun requestAllPermissions() {
-        val wanted = mutableListOf(Manifest.permission.CAMERA, Manifest.permission.RECORD_AUDIO)
+    private fun showStep2AfterGrant() {
+        prefs.setupCompleted = false
+        showWizard(1)
+    }
+
+    private fun waitForDaemon(timeoutMs: Long): Boolean {
+        val deadline = System.currentTimeMillis() + timeoutMs
+        while (System.currentTimeMillis() < deadline) {
+            if (ControlService.daemonHealthy) return true
+            Thread.sleep(150)
+        }
+        return ControlService.daemonHealthy
+    }
+
+    private fun renderUpdate(update: RootProvisioner.Update) {
+        val (row, label) = when (update.step) {
+            RootProvisioner.Step.ROOT -> rowRoot to "Root superuser access"
+            RootProvisioner.Step.PERMISSIONS -> rowPermissions to "Runtime permissions"
+            RootProvisioner.Step.APPOPS, RootProvisioner.Step.NOTIFICATIONS ->
+                rowAppOps to "System AppOps & notification listener"
+            RootProvisioner.Step.BATTERY -> rowBattery to "Battery / Doze exemption"
+            RootProvisioner.Step.BOOT -> rowBattery to "Boot autostart"
+            RootProvisioner.Step.DAEMON -> rowDaemon to "Root capture & input daemon"
+        }
+        val state = when (update.state) {
+            RootProvisioner.State.RUNNING -> RowState.RUNNING
+            RootProvisioner.State.OK -> RowState.OK
+            RootProvisioner.State.ERROR -> RowState.ERROR
+            RootProvisioner.State.PENDING -> RowState.PENDING
+        }
+        setRow(row, label, state, update.message)
+    }
+
+    private enum class RowState { PENDING, RUNNING, OK, ERROR }
+
+    private fun setRow(view: TextView, label: String, state: RowState, message: String) {
+        val prefix = when (state) {
+            RowState.PENDING -> "○"
+            RowState.RUNNING -> "◌"
+            RowState.OK -> "✓"
+            RowState.ERROR -> "✕"
+        }
+        val color = when (state) {
+            RowState.PENDING -> getColor(R.color.vd_text_secondary)
+            RowState.RUNNING -> getColor(R.color.vd_primary)
+            RowState.OK -> getColor(R.color.vd_success)
+            RowState.ERROR -> getColor(R.color.vd_danger)
+        }
+        view.setTextColor(color)
+        view.text = if (message.isBlank()) "$prefix  $label" else "$prefix  $label\n      $message"
+    }
+
+    private fun startAgentAndContinue() {
+        prefs.relayEnabled = toggleNetwork.checkedButtonId == R.id.btnRelay
+        prefs.relayHost = etRelayHost.text.toString().trim()
+        prefs.relayPort = etRelayPort.text.toString().trim().toIntOrNull() ?: ControlledPrefs.DEFAULT_RELAY_PORT
+        prefs.autoStartOnBoot = switchAutostart.isChecked
+        pairing.relayRoom = tvRoom.text.toString().trim().ifBlank { pairing.relayRoom }
+
+        if (prefs.autoStartOnBoot && prefs.useRoot) {
+            Thread { provisioner.installBootScript() }.start()
+        }
+        ControlService.start(this)
+        if (!prefs.useRoot) requestScreenConsent()
+        showWizard(2)
+    }
+
+    private fun renderPairingCard() {
+        val invite = buildInvite()
+        tvCode.text = prettyCode(pairing.pairingCode)
+        tvQuickCode.text = prettyCode(pairing.pairingCode)
+        qrImage.setImageBitmap(generateQr(invite))
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+    }
+
+    private fun generateQr(content: String): Bitmap {
+        val size = 512
+        val hints = mapOf(
+            EncodeHintType.MARGIN to 1,
+            EncodeHintType.CHARACTER_SET to "UTF-8"
+        )
+        val matrix = QRCodeWriter().encode(content, BarcodeFormat.QR_CODE, size, size, hints)
+        val pixels = IntArray(size * size)
+        for (y in 0 until size) {
+            for (x in 0 until size) {
+                pixels[y * size + x] = if (matrix.get(x, y)) Color.BLACK else Color.WHITE
+            }
+        }
+        return Bitmap.createBitmap(pixels, size, size, Bitmap.Config.ARGB_8888)
+    }
+
+    private fun showQrDialog() {
+        val view = layoutInflater.inflate(R.layout.dialog_qr, null)
+        val image = view.findViewById<ImageView>(R.id.dialogQrImage)
+        val code = view.findViewById<TextView>(R.id.dialogCode)
+        image.setImageBitmap(generateQr(buildInvite()))
+        code.text = prettyCode(pairing.pairingCode)
+        androidx.appcompat.app.AlertDialog.Builder(this)
+            .setTitle("Quick pair")
+            .setView(view)
+            .setPositiveButton("Close", null)
+            .show()
+    }
+
+    private fun requestStandardPermissions() {
+        val wanted = mutableListOf(
+            Manifest.permission.CAMERA,
+            Manifest.permission.RECORD_AUDIO
+        )
         if (Build.VERSION.SDK_INT >= 33) {
             wanted += Manifest.permission.POST_NOTIFICATIONS
             wanted += Manifest.permission.READ_MEDIA_IMAGES
@@ -340,93 +715,45 @@ class ControlledActivity : AppCompatActivity() {
         }
         if (missing.isNotEmpty()) {
             runCatching { permissionLauncher.launch(missing.toTypedArray()) }
+        } else {
+            Snackbar.make(rootContainer, "Standard permissions already granted", Snackbar.LENGTH_SHORT).show()
         }
-        updatePermissionStatus()
+        updatePermissionSummary()
     }
 
-    private fun updatePermissionStatus() {
-        if (!::tvPermissionStatus.isInitialized) return
-        val camera = granted(Manifest.permission.CAMERA)
-        val mic = granted(Manifest.permission.RECORD_AUDIO)
-        val notifications = Build.VERSION.SDK_INT < 33 ||
-            granted(Manifest.permission.POST_NOTIFICATIONS)
-        tvPermissionStatus.text = buildString {
-            append("Camera: ").append(if (camera) "allowed" else "not allowed")
-            append(" • Microphone: ").append(if (mic) "allowed" else "not allowed")
-            append(" • Notifications: ").append(if (notifications) "allowed" else "not allowed")
-        }
-    }
-
-    private fun granted(permission: String): Boolean =
-        checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
-
-    private fun requestScreenConsentIfNeeded() {
-        if (screenAuthorized || consentInFlight) return
+    private fun requestScreenConsent() {
+        if (consentInFlight) return
         consentInFlight = true
         val manager = getSystemService(MediaProjectionManager::class.java)
         runCatching {
             screenConsentLauncher.launch(manager.createScreenCaptureIntent())
         }.onFailure {
             consentInFlight = false
-            tvScreenConsent.text = "Unable to open the screen permission prompt: ${it.message}"
+            Snackbar.make(rootContainer, "Unable to open screen prompt: ${it.message}", Snackbar.LENGTH_LONG).show()
         }
     }
 
-    private fun startService() {
-        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
-            requestAllPermissions()
-        }
-        ControlService.start(this)
-        tvServiceStatus.text = "Agent starting…"
-        main.postDelayed({ requestScreenConsentIfNeeded() }, 700)
-    }
-
-    private fun saveRelaySettings() {
-        prefs.relayEnabled = cbRelay.isChecked
-        prefs.relayHost = etRelayHost.text.toString().trim()
-        prefs.relayPort = etRelayPort.text.toString().trim().toIntOrNull() ?: 45870
-    }
-
-    private fun enableNotificationAccess() {
-        if (ControlService.serviceRunning) ControlService.reload(this)
-        Thread {
-            val component = "$packageName/.VeradeskNotificationListener"
-            rootManager.exec("cmd notification allow_listener $component", 8000)
-            val enabled = VeradeskNotificationListener.isEnabled(this)
-            runOnUiThread {
-                updateNotificationAccess()
-                if (!enabled) {
-                    runCatching {
-                        startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
-                    }.onFailure { toast("Open Settings → Notification access manually") }
-                } else {
-                    toast("Notification access granted")
-                }
-            }
-        }.start()
-    }
-
-    private fun updateNotificationAccess() {
-        val enabled = VeradeskNotificationListener.isEnabled(this)
-        val permission = Build.VERSION.SDK_INT < 33 ||
-            granted(Manifest.permission.POST_NOTIFICATIONS)
-        tvNotificationAccess.text = buildString {
-            append("Notification access: ")
-            append(if (enabled) "enabled" else "disabled")
-            append(" • notification permission: ")
-            append(if (permission) "granted" else "not granted")
+    private fun updatePermissionSummary() {
+        if (!::tvPermissionSummary.isInitialized) return
+        tvPermissionSummary.text = provisioner.currentPermissionReport()
+        val camera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        if (!provisioning) {
+            val state = if (camera && mic) RowState.OK else RowState.PENDING
+            setRow(rowPermissions, "Runtime permissions", state, "")
+            setRow(rowRoot, "Root superuser access", if (RootManager.authorized) RowState.OK else RowState.PENDING, "")
         }
     }
 
     private fun buildInvite(): String {
-        val relay = cbRelay.isChecked
+        val relay = prefs.relayEnabled
         return PairingInvite.encode(
             host = localAddress(),
             port = ControlledPrefs.SERVER_PORT,
             code = pairing.pairingCode,
             relay = relay,
-            relayHost = if (relay) etRelayHost.text.toString().trim() else "",
-            relayPort = etRelayPort.text.toString().trim().toIntOrNull() ?: 45870,
+            relayHost = if (relay) prefs.relayHost else "",
+            relayPort = prefs.relayPort,
             room = if (relay) pairing.relayRoom else ""
         )
     }
@@ -434,7 +761,7 @@ class ControlledActivity : AppCompatActivity() {
     private fun copyText(label: String, value: String) {
         val manager = getSystemService(ClipboardManager::class.java)
         manager.setPrimaryClip(ClipData.newPlainText(label, value))
-        toast("$label copied")
+        Snackbar.make(rootContainer, "$label copied", Snackbar.LENGTH_SHORT).show()
     }
 
     private fun shareInvite() {

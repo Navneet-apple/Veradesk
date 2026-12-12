@@ -31,8 +31,13 @@ object Cmd {
     const val MIC_STOP = "mic_stop"
     const val INPUT_TAP = "input_tap"
     const val INPUT_SWIPE = "input_swipe"
+    const val INPUT_MOTION = "input_motion"
     const val INPUT_TEXT = "input_text"
     const val INPUT_KEY = "input_key"
+    const val WAKE_DEVICE = "wake_device"
+    const val SET_DISPLAY_POWER = "set_display_power"
+    const val REQUEST_KEYFRAME = "request_keyframe"
+    const val SCREEN_POWER = "screen_power"
     const val INFO_GET = "info_get"
     const val APPS_GET = "apps_get"
     const val FILES_LIST = "files_list"
@@ -56,6 +61,9 @@ object Ev {
     const val CLIPBOARD = "clipboard"
     const val PONG = "pong"
     const val PROJECTION = "projection"
+    const val DISPLAY_RESIZE = "display_resize"
+    const val CAPTURE_MODE = "capture_mode"
+    const val DISPLAY_POWER = "display_power"
 }
 
 object Capability {

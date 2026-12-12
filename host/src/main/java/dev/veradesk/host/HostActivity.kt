@@ -1,16 +1,25 @@
 package dev.veradesk.host
 
+import android.Manifest
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.os.Bundle
 import android.view.View
-import android.widget.Button
-import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
-import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import com.google.android.material.button.MaterialButton
+import com.google.android.material.materialswitch.MaterialSwitch
+import com.google.android.material.snackbar.Snackbar
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import dev.veradesk.core.DiscoveredDevice
 import dev.veradesk.core.PairingInvite
 import dev.veradesk.core.PairingInviteData
@@ -21,11 +30,12 @@ import dev.veradesk.core.VeradeskDiscovery
 
 class HostActivity : AppCompatActivity() {
 
+    private lateinit var rootContainer: View
     private lateinit var etHost: EditText
     private lateinit var etPort: EditText
     private lateinit var etCode: EditText
-    private lateinit var cbRemember: CheckBox
-    private lateinit var cbRelay: CheckBox
+    private lateinit var cbRemember: MaterialSwitch
+    private lateinit var cbRelay: MaterialSwitch
     private lateinit var relayGroup: View
     private lateinit var etRelayHost: EditText
     private lateinit var etRelayPort: EditText
@@ -33,26 +43,41 @@ class HostActivity : AppCompatActivity() {
     private lateinit var tvStatus: TextView
     private lateinit var llDevices: LinearLayout
     private lateinit var tvLog: TextView
-    private lateinit var btnDiscover: Button
+    private lateinit var btnDiscover: MaterialButton
 
     private lateinit var prefs: HostPrefs
     private var discovery: VeradeskDiscovery? = null
     private var discovering = false
     private val devices = LinkedHashMap<String, DiscoveredDevice>()
 
+    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (contents.isNullOrBlank()) {
+            snack("No QR code scanned")
+        } else {
+            handleInviteText(contents)
+        }
+    }
+
+    private val cameraPermission = registerForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) launchScanner() else snack("Camera permission is required to scan a QR code")
+    }
+
     private val logListener: (String) -> Unit = { line ->
         runOnUiThread {
-            if (::tvLog.isInitialized) {
-                tvLog.append("$line\n")
-            }
+            if (::tvLog.isInitialized) tvLog.append("$line\n")
         }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_host)
         prefs = HostPrefs(this)
 
+        rootContainer = findViewById(R.id.rootContainer)
         etHost = findViewById(R.id.etHost)
         etPort = findViewById(R.id.etPort)
         etCode = findViewById(R.id.etCode)
@@ -67,6 +92,12 @@ class HostActivity : AppCompatActivity() {
         tvLog = findViewById(R.id.tvLog)
         btnDiscover = findViewById(R.id.btnDiscover)
 
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+
         etHost.setText(if (prefs.remember) prefs.host else "")
         etPort.setText(prefs.port.toString())
         etCode.setText(if (prefs.remember) prefs.code else "")
@@ -74,24 +105,55 @@ class HostActivity : AppCompatActivity() {
         etRelayHost.setText(if (prefs.remember) prefs.relayHost else "")
         etRelayPort.setText(prefs.relayPort.toString())
         etRoom.setText(if (prefs.remember) prefs.room else "")
+        cbRelay.isChecked = prefs.remember && prefs.relayHost.isNotBlank()
+        relayGroup.visibility = if (cbRelay.isChecked) View.VISIBLE else View.GONE
         cbRelay.setOnCheckedChangeListener { _, checked ->
             relayGroup.visibility = if (checked) View.VISIBLE else View.GONE
         }
         btnDiscover.setOnClickListener { toggleDiscovery() }
-        findViewById<Button>(R.id.btnPasteInvite).setOnClickListener { pasteInvite() }
-        findViewById<Button>(R.id.btnConnect).setOnClickListener { connect() }
-        findViewById<Button>(R.id.btnForget).setOnClickListener {
+        findViewById<MaterialButton>(R.id.btnPasteInvite).setOnClickListener { pasteInvite() }
+        findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener { scanInvite() }
+        findViewById<MaterialButton>(R.id.btnConnect).setOnClickListener { connect() }
+        findViewById<MaterialButton>(R.id.btnForget).setOnClickListener {
             PairingStore(this, Role.HOST).clearPeerPin()
-            toast("Pinned controlled identity cleared")
+            snack("Pinned controlled identity cleared")
         }
+        findViewById<MaterialButton>(R.id.btnCopyLogs).setOnClickListener {
+            val manager = getSystemService(ClipboardManager::class.java)
+            manager.setPrimaryClip(ClipData.newPlainText("Veradesk logs", SessionLog.snapshot()))
+            snack("Session log copied")
+        }
+        findViewById<MaterialButton>(R.id.btnClearLogs).setOnClickListener { tvLog.text = "" }
+
         tvLog.text = SessionLog.snapshot()
         SessionLog.addListener(logListener)
+        renderDevices()
     }
 
     override fun onDestroy() {
         SessionLog.removeListener(logListener)
         stopDiscovery()
         super.onDestroy()
+    }
+
+    private fun scanInvite() {
+        if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+            launchScanner()
+        } else {
+            cameraPermission.launch(Manifest.permission.CAMERA)
+        }
+    }
+
+    private fun launchScanner() {
+        val options = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Scan the Veradesk invite")
+            setBeepEnabled(false)
+            setOrientationLocked(false)
+            setBarcodeImageEnabled(false)
+        }
+        runCatching { scanLauncher.launch(options) }
+            .onFailure { snack("Scanner unavailable: ${it.message}") }
     }
 
     private fun pasteInvite() {
@@ -102,9 +164,13 @@ class HostActivity : AppCompatActivity() {
         } else {
             ""
         }
+        handleInviteText(text)
+    }
+
+    private fun handleInviteText(text: String) {
         val invite = PairingInvite.decode(text)
         if (invite == null) {
-            toast("Clipboard does not contain a Veradesk invite")
+            snack("Clipboard does not contain a Veradesk invite")
             return
         }
         applyInvite(invite)
@@ -126,10 +192,11 @@ class HostActivity : AppCompatActivity() {
             invite.host.isNotEmpty()
         }
         if (ready) {
-            tvStatus.text = "Invite loaded. Connecting…"
+            tvStatus.text = "Invite verified. Opening secure session…"
             connect()
         } else {
-            tvStatus.text = "Invite loaded. Enter the device IP address, then tap Connect."
+            tvStatus.text = "Invite loaded. Add the device address, then connect."
+            snack("Invite loaded")
         }
     }
 
@@ -143,28 +210,28 @@ class HostActivity : AppCompatActivity() {
         val room = etRoom.text.toString().trim().uppercase()
 
         if (!relay && host.isEmpty()) {
-            toast("Enter the controlled device address")
+            snack("Enter the controlled device address")
             return
         }
         if (port == null || port !in 1..65535) {
-            toast("Enter a valid port")
+            snack("Enter a valid port")
             return
         }
         if (code.length < 8) {
-            toast("Enter the pairing code shown on the controlled device")
+            snack("Enter the pairing code shown on the controlled device")
             return
         }
         if (relay) {
             if (relayHost.isEmpty()) {
-                toast("Enter the relay host")
+                snack("Enter the relay host")
                 return
             }
             if (relayPort == null || relayPort !in 1..65535) {
-                toast("Enter a valid relay port")
+                snack("Enter a valid relay port")
                 return
             }
             if (room.length < 4) {
-                toast("Enter the relay room")
+                snack("Enter the relay room")
                 return
             }
         }
@@ -220,8 +287,8 @@ class HostActivity : AppCompatActivity() {
         )
         discovery = finder
         discovering = true
-        btnDiscover.text = "Stop discovery"
-        tvStatus.text = "Searching on the local network…"
+        btnDiscover.text = "Stop"
+        tvStatus.text = "Searching the local network…"
         finder.start()
     }
 
@@ -229,41 +296,42 @@ class HostActivity : AppCompatActivity() {
         discovery?.stop()
         discovery = null
         discovering = false
-        if (::btnDiscover.isInitialized) btnDiscover.text = "Discover on Wi-Fi"
+        if (::btnDiscover.isInitialized) btnDiscover.text = "Search"
     }
 
     private fun renderDevices() {
         llDevices.removeAllViews()
         if (devices.isEmpty()) {
             val empty = TextView(this).apply {
-                text = "No devices discovered yet. Start the controlled app and enable its service."
-                setTextColor(getColor(android.R.color.darker_gray))
+                text = if (discovering) {
+                    "Searching for Veradesk devices on this Wi-Fi…"
+                } else {
+                    "No devices yet. Start the agent on the controlled device, then tap Search."
+                }
+                setTextColor(getColor(R.color.vd_text_secondary))
                 textSize = 12f
+                setPadding(0, dp(8), 0, 0)
             }
             llDevices.addView(empty)
             return
         }
         devices.values.sortedBy { it.displayName }.forEach { device ->
-            val button = Button(this).apply {
-                isAllCaps = false
-                text = "${device.displayName}  •  ${device.host}:${device.port}"
-                setOnClickListener {
-                    etHost.setText(device.host)
-                    etPort.setText(device.port.toString())
-                    tvStatus.text = "Selected ${device.displayName}"
-                }
+            val row = layoutInflater.inflate(R.layout.item_device, llDevices, false)
+            row.findViewById<TextView>(R.id.tvDeviceName).text = device.displayName
+            row.findViewById<TextView>(R.id.tvDeviceEndpoint).text = "${device.host}:${device.port}"
+            row.setOnClickListener {
+                etHost.setText(device.host)
+                etPort.setText(device.port.toString())
+                tvStatus.text = "Selected ${device.displayName}"
+                snack("${device.displayName} selected")
             }
-            llDevices.addView(
-                button,
-                LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                )
-            )
+            llDevices.addView(row)
         }
     }
 
-    private fun toast(message: String) {
-        Toast.makeText(this, message, Toast.LENGTH_SHORT).show()
+    private fun snack(message: String) {
+        Snackbar.make(rootContainer, message, Snackbar.LENGTH_SHORT).show()
     }
+
+    private fun dp(value: Int): Int = (value * resources.displayMetrics.density).toInt()
 }
