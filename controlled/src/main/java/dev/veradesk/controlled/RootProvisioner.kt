@@ -8,9 +8,9 @@ import android.util.Base64
 import dev.veradesk.core.SessionLog
 
 /**
- * One-tap root provisioning. Every change is applied through a single cached
- * libsu root shell and progress is reported live per category so the setup
- * wizard can tick rows as they complete.
+ * One-tap root provisioning. Every change is applied through the root shell and
+ * progress is reported live per category so the setup wizard can tick rows as
+ * they complete.
  */
 class RootProvisioner(
     private val context: Context,

@@ -3,23 +3,20 @@ package dev.veradesk.controlled
 import android.content.Context
 import android.content.Intent
 import android.util.Log
-import com.topjohnwu.superuser.Shell
 import dev.veradesk.core.SessionLog
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.TimeoutException
 
 /**
- * Root integration built on libsu.
+ * Root integration for Magisk, KernelSU / KernelSU Next and APatch.
  *
- * Root managers on modern Android (Magisk, KernelSU, KernelSU Next, APatch)
- * intentionally hide the `su` binary from the app namespace until the UID has
- * been granted root. Existence checks such as `File("/system/bin/su").exists()`
- * therefore produce false negatives, so this class never inspects the
- * filesystem. Instead it:
- *
- *   1. detects which root manager package is installed (safe, no prompt), and
- *   2. asks libsu to open a root shell, letting the root manager show its own
- *      grant prompt exactly once.
+ * Root managers keep `su` off the normal PATH on many devices (KernelSU and
+ * APatch install it under `/data/adb`, Magisk under `/debug_ramdisk`), and may
+ * only mount it into a granted app's namespace. libsu's `Shell.getShell()` runs
+ * a plain `su`, which fails when the binary is not on PATH, so the binary is
+ * located explicitly instead. Only allowlisted commands are executed; there is
+ * no network shell.
  */
 class RootManager(private val context: Context) {
 
@@ -40,7 +37,6 @@ class RootManager(private val context: Context) {
 
     init {
         if (prefs.getBoolean(KEY_AUTHORIZED, false)) authorized = true
-        runCatching { Shell.enableVerboseLogging = false }
     }
 
     companion object {
@@ -79,28 +75,77 @@ class RootManager(private val context: Context) {
     }
 
     /**
-     * Opens a root shell via libsu and reports whether the UID is actually root.
-     * This call may block while the root manager displays its prompt, so callers
-     * must invoke it off the main thread and only in response to a user action.
+     * Locates the `su` binary without invoking it (apart from the harmless
+     * `command -v su` lookup). If a root manager package is installed but the
+     * binary is hidden until this UID is granted, fall back to PATH so the root
+     * manager can show its prompt.
+     */
+    private fun suBinary(): String? {
+        val candidates = listOf(
+            "/system/bin/su",
+            "/system/xbin/su",
+            "/sbin/su",
+            "/debug_ramdisk/su",
+            "/data/adb/ksu/bin/su",
+            "/data/adb/ap/bin/su"
+        )
+        candidates.firstOrNull { runCatching { File(it).exists() }.getOrDefault(false) }
+            ?.let { return it }
+        runCatching {
+            val process = ProcessBuilder("sh", "-c", "command -v su")
+                .redirectErrorStream(true)
+                .start()
+            val output = process.inputStream.bufferedReader().readText().trim()
+            process.waitFor(3, TimeUnit.SECONDS)
+            output.takeIf { it.isNotEmpty() && process.exitValue() == 0 }
+        }.getOrNull()?.let { return it }
+        if (detectManager() != null) return "su"
+        return null
+    }
+
+    /**
+     * Requests root and reports whether the UID is actually root. This call may
+     * block while the root manager displays its prompt, so callers must invoke
+     * it off the main thread and only in response to a user action.
      */
     fun probe(): RootStatus {
         val manager = detectManager()
-        val shell = runCatching { Shell.getShell() }.getOrNull()
-        val isRoot = shell?.isRoot == true && runCatching {
-            val result = shell.newJob().add("id -u").exec()
-            result.code == 0 && result.out.any { line -> line.trim() == "0" }
-        }.getOrDefault(false)
+        val binary = suBinary()
+        if (binary == null) {
+            authorized = false
+            prefs.edit().putBoolean(KEY_AUTHORIZED, false).apply()
+            return RootStatus(
+                granted = false,
+                variant = manager?.label ?: "None",
+                detail = "No su binary found. Use Continue without root to grant standard access.",
+                managerPackage = manager?.packageName,
+                managerLabel = manager?.label
+            )
+        }
 
-        authorized = isRoot
-        prefs.edit().putBoolean(KEY_AUTHORIZED, isRoot).apply()
+        val result = exec("id", 30_000)
+        val granted = !result.timedOut && Regex("(?m)^uid=0\\b").containsMatchIn(result.output)
+        authorized = granted
+        prefs.edit().putBoolean(KEY_AUTHORIZED, granted).apply()
 
-        if (isRoot) {
-            val variant = detectVariant(manager, shell)
+        if (granted) {
+            val variant = detectVariant(manager, binary)
             SessionLog.log("root", "Root granted via $variant")
             return RootStatus(
                 granted = true,
                 variant = variant,
                 detail = "Root access granted. Veradesk can provision everything silently.",
+                managerPackage = manager?.packageName,
+                managerLabel = manager?.label
+            )
+        }
+
+        if (result.timedOut) {
+            val label = manager?.label ?: "your root manager"
+            return RootStatus(
+                granted = false,
+                variant = manager?.label ?: "Root",
+                detail = "Root prompt timed out. Open $label, grant root to Veradesk Controlled, then tap Retry.",
                 managerPackage = manager?.packageName,
                 managerLabel = manager?.label
             )
@@ -118,59 +163,72 @@ class RootManager(private val context: Context) {
         }
         return RootStatus(
             granted = false,
-            variant = "None",
-            detail = "No root manager detected. Use Continue without root to grant standard access.",
+            variant = "Root",
+            detail = "su detected but not authorized yet. Approve the root prompt, then tap Retry.",
             managerPackage = null,
             managerLabel = null
         )
     }
 
-    private fun detectVariant(manager: ManagerInfo?, shell: Shell?): String {
-        if (manager != null) return manager.label
-        val version = runCatching {
-            shell?.let {
-                val result = it.newJob().add("su -v 2>/dev/null; su -V 2>/dev/null").exec()
-                result.out.joinToString(" ").uppercase()
-            }.orEmpty()
-        }.getOrDefault("")
-        return when {
-            version.contains("KERNELSU") -> "KernelSU / KernelSU Next"
-            version.contains("APATCH") -> "APatch"
-            version.contains("MAGISK") -> "Magisk"
+    private fun detectVariant(manager: ManagerInfo?, binary: String): String =
+        manager?.label ?: when {
+            binary.contains("ksu") -> "KernelSU / KernelSU Next"
+            binary.contains("/ap/") -> "APatch"
+            binary.contains("/debug_ramdisk/") -> "Magisk"
             else -> "Root"
         }
-    }
 
-    /** Runs a single command through the cached root shell. */
+    /** Runs a single command through `su -c`. */
     fun exec(command: String, timeoutMs: Int = 15_000): ExecResult =
         execScript(command, timeoutMs)
 
     /** Compatibility overload: [maxOutputBytes] is capped internally. */
-    fun exec(command: String, timeoutMs: Int, @Suppress("UNUSED_PARAMETER") maxOutputBytes: Int): ExecResult =
-        execScript(command, timeoutMs)
+    fun exec(command: String, timeoutMs: Int, maxOutputBytes: Int): ExecResult =
+        execScript(command, timeoutMs, maxOutputBytes)
 
-    /** Runs a (possibly multi-line) script through the cached root shell. */
-    fun execScript(script: String, timeoutMs: Int = 60_000): ExecResult {
-        val shell = runCatching { Shell.getShell() }.getOrNull()
-            ?: return ExecResult(-1, "Root shell unavailable", false)
-        if (!shell.isRoot) {
-            authorized = false
-            return ExecResult(-1, "Root not granted", false)
+    /** Runs a (possibly multi-line) script through `su -c`. */
+    fun execScript(
+        script: String,
+        timeoutMs: Int = 60_000,
+        maxOutputBytes: Int = MAX_OUTPUT
+    ): ExecResult {
+        val binary = suBinary()
+            ?: return ExecResult(-1, "su binary not found", false)
+        val process = runCatching {
+            ProcessBuilder(binary, "-c", script)
+                .redirectErrorStream(true)
+                .start()
+        }.getOrElse {
+            Log.w(TAG, "Unable to start su", it)
+            return ExecResult(-1, it.message ?: "Unable to start su", false)
         }
-        val future = runCatching { shell.newJob().add(script).enqueue() }.getOrElse {
-            return ExecResult(-1, it.message ?: "Unable to start root command", false)
+
+        val output = ByteArrayOutputStream()
+        val limit = maxOutputBytes.coerceIn(1, MAX_OUTPUT)
+        val reader = Thread {
+            runCatching {
+                val buffer = ByteArray(4096)
+                while (true) {
+                    val read = process.inputStream.read(buffer)
+                    if (read < 0) break
+                    synchronized(output) {
+                        if (output.size() < limit) {
+                            output.write(buffer, 0, minOf(read, limit - output.size()))
+                        }
+                    }
+                }
+            }
         }
-        return try {
-            val result = future.get(timeoutMs.toLong(), TimeUnit.MILLISECONDS)
-            val output = (result.out + result.err).joinToString("\n").take(MAX_OUTPUT)
-            ExecResult(result.code, output, false)
-        } catch (timeout: TimeoutException) {
-            future.cancel(true)
-            ExecResult(-1, "Command timed out", true)
-        } catch (error: Exception) {
-            Log.w(TAG, "Root command failed", error)
-            ExecResult(-1, error.message ?: "Root command failed", false)
-        }
+        reader.isDaemon = true
+        reader.start()
+
+        val finished = runCatching { process.waitFor(timeoutMs.toLong(), TimeUnit.MILLISECONDS) }
+            .getOrDefault(false)
+        if (!finished) runCatching { process.destroyForcibly() }
+        runCatching { reader.join(1500) }
+        val text = synchronized(output) { output.toString(Charsets.UTF_8.name()) }
+        val code = if (finished) runCatching { process.exitValue() }.getOrDefault(-1) else -1
+        return ExecResult(code, text, !finished)
     }
 
     /** Convenience for commands whose stdout should be interpreted. */

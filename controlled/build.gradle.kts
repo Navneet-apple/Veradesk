@@ -43,6 +43,5 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.9.0")
     implementation("androidx.core:core-ktx:1.13.1")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
-    implementation("com.github.topjohnwu.libsu:core:5.2.2")
     implementation("com.google.zxing:core:3.5.3")
 }

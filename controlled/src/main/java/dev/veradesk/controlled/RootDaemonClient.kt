@@ -19,7 +19,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 /**
  * App-process client for [dev.veradesk.controlled.daemon.RootCaptureDaemon].
  *
- * AgentService launches the root daemon through libsu and talks to it over the
+ * AgentService launches the root daemon through `su` and talks to it over the
  * abstract Unix socket `@veradesk_daemon`. The daemon authenticates with a
  * random per-launch token; frames and events are relayed to the encrypted host
  * session by the same callbacks used by the MediaProjection fallback.
