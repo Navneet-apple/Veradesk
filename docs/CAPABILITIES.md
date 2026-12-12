@@ -4,11 +4,13 @@
 
 | Command | Event / media | Permission or dependency |
 | --- | --- | --- |
-| `screen_start` | `SCREEN` JPEG frames | Controlled user MediaProjection consent |
+| `screen_start` | `SCREEN` JPEG frames + `SYSTEM_AUDIO` | Controlled user MediaProjection consent |
 | `screen_stop` | status | — |
-| `camera_start` | `CAMERA` JPEG frames | Root grant for `CAMERA`; FGS camera type |
+| `screen_audio_start` | `SYSTEM_AUDIO` PCM frames | MediaProjection + `RECORD_AUDIO` |
+| `screen_audio_stop` | status | — |
+| `camera_start` | `CAMERA` JPEG frames | Root or automatic grant for `CAMERA`; FGS camera type |
 | `camera_stop` | status | — |
-| `mic_start` | `AUDIO` PCM frames | Root grant for `RECORD_AUDIO`; FGS microphone type |
+| `mic_start` | `AUDIO` PCM frames | Root or automatic grant for `RECORD_AUDIO`; FGS microphone type |
 | `mic_stop` | status | — |
 | `input_tap` | status on failure | Root |
 | `input_swipe` | status on failure | Root |
@@ -27,14 +29,19 @@
 
 ## Controlled setup
 
-- **Grant root permissions** runs `pm grant`, `appops set` and
+- **Set everything up automatically** requests runtime permissions, runs the
+  root grants below when a root manager is present, enables the notification
+  listener, starts the agent and opens the screen-capture prompt.
+- **Grant all permissions** runs `pm grant`, `appops set` and
   `cmd notification allow_listener`. It does not grant MediaProjection.
-- **Authorize screen sharing** must be tapped by the controlled user. The
+- **Allow screen sharing** opens Android's mandatory system confirmation. The
   resulting MediaProjection token lasts for the life of the foreground service.
-- **Start service** starts the foreground service and LAN listener.
-- **Stop service** removes the notification and releases capture.
+- **Start agent** starts the foreground service and LAN listener.
+- **Stop everything** removes the notification and releases capture.
+- **Copy connection invite** packs the LAN address, port, code and relay
+  settings into a `VD1:` ticket that the host can paste in one tap.
 - **New code** rotates the pairing code; existing identity pins remain.
-- **Forget hosts** clears pins, code and relay room.
+- **Forget remembered helpers** clears pins, code and relay room.
 - **Relay** makes the controlled app dial out to the relay while idle.
 
 ## Android restrictions
@@ -91,15 +98,17 @@ codes. This requires a persistent local `su` shell; it is not a network shell.
 
 ### Audio
 
-Microphone audio is 16 kHz mono 16-bit PCM. System/playback audio is not
-implemented because Android capture restrictions and OEM routing make it
-unreliable. Audio frames are carried over the same encrypted TCP channel as
-screen/camera data.
+Microphone audio is 16 kHz mono 16-bit PCM and is sent only when the host
+starts the microphone. System/playback audio is captured separately with
+`AudioPlaybackCaptureConfiguration` while screen streaming is active, so the
+screen viewer hears media audio rather than the microphone. Playback capture is
+best effort: apps that opt out stay silent, and some OEMs route audio
+differently. Both streams use the same encrypted TCP channel as screen/camera
+data.
 
 ## Not implemented
 
 - Silent/automatic MediaProjection approval.
-- System audio capture.
 - Remote shell (arbitrary commands).
 - Input method/text injection for arbitrary Unicode.
 - Screen rotation-aware virtual display recreation.

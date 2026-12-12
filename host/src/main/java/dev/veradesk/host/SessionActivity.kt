@@ -1,11 +1,18 @@
 package dev.veradesk.host
 
 import android.app.AlertDialog
+import android.app.PictureInPictureParams
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.media.AudioAttributes
+import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
+import android.util.Rational
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -16,6 +23,9 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import dev.veradesk.core.AudioFrame
 import dev.veradesk.core.Identity
 import dev.veradesk.core.PairingStore
@@ -40,7 +50,10 @@ class SessionActivity : AppCompatActivity() {
         const val EXTRA_RELAY_HOST = "relay_host"
         const val EXTRA_RELAY_PORT = "relay_port"
         const val EXTRA_ROOM = "room"
+        private const val RETRY_INTERVAL_MS = 2_500L
     }
+
+    private enum class Feature { NONE, SCREEN, CAMERA, MIC }
 
     private lateinit var tvTitle: TextView
     private lateinit var tvStatus: TextView
@@ -50,11 +63,45 @@ class SessionActivity : AppCompatActivity() {
     private lateinit var btnMic: Button
     private lateinit var etText: EditText
 
+    private lateinit var overlayContainer: View
+    private lateinit var screenFullView: RemoteScreenView
+    private lateinit var cameraFullView: ImageView
+    private lateinit var micWaveView: MicWaveView
+    private lateinit var overlayTopBar: View
+    private lateinit var overlayTitle: TextView
+    private lateinit var btnOverlayAudio: Button
+    private lateinit var btnOverlayStop: Button
+    private lateinit var cameraOverlayControls: View
+    private lateinit var miniCard: View
+    private lateinit var miniImage: ImageView
+    private lateinit var miniWave: MicWaveView
+    private lateinit var miniLabel: TextView
+
     private lateinit var client: HostClient
-    private val audio = AudioPlayer()
+    private val micAudio = AudioPlayer(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
+    private val systemAudio = AudioPlayer(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_MUSIC)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     private var screenActive = false
+    private var cameraActive = false
     private var micActive = false
+    private var screenDesired = false
+    private var cameraDesired = false
+    private var screenFramesReceived = false
+    private var cameraFramesReceived = false
+    private var systemAudioEnabled = true
+    private var cameraFacing = "front"
+
+    private var displayedFeature = Feature.NONE
+    private var miniFeature = Feature.NONE
+
+    private var latestScreen: Bitmap? = null
+    private var latestCamera: Bitmap? = null
+
+    private var screenRetry: Runnable? = null
+    private var cameraRetry: Runnable? = null
+
     private var filesDialog: AlertDialog? = null
     private var filesOutput: TextView? = null
     private var filesPath: EditText? = null
@@ -73,6 +120,20 @@ class SessionActivity : AppCompatActivity() {
         btnScreen = findViewById(R.id.btnScreen)
         btnMic = findViewById(R.id.btnMic)
         etText = findViewById(R.id.etText)
+
+        overlayContainer = findViewById(R.id.overlayContainer)
+        screenFullView = findViewById(R.id.screenFullView)
+        cameraFullView = findViewById(R.id.cameraFullView)
+        micWaveView = findViewById(R.id.micWaveView)
+        overlayTopBar = findViewById(R.id.overlayTopBar)
+        overlayTitle = findViewById(R.id.overlayTitle)
+        btnOverlayAudio = findViewById(R.id.btnOverlayAudio)
+        btnOverlayStop = findViewById(R.id.btnOverlayStop)
+        cameraOverlayControls = findViewById(R.id.cameraOverlayControls)
+        miniCard = findViewById(R.id.miniCard)
+        miniImage = findViewById(R.id.miniImage)
+        miniWave = findViewById(R.id.miniWave)
+        miniLabel = findViewById(R.id.miniLabel)
 
         val code = intent.getStringExtra(EXTRA_CODE)?.filterNot { it.isWhitespace() }?.uppercase().orEmpty()
         if (code.isEmpty()) {
@@ -95,45 +156,37 @@ class SessionActivity : AppCompatActivity() {
 
         client = HostClient(this, params, identity, pairingStore, listener)
 
-        screenView.listener = object : RemoteScreenView.Listener {
+        val touchListener = object : RemoteScreenView.Listener {
             override fun onTap(x: Int, y: Int) = client.tap(x, y)
             override fun onSwipe(x1: Int, y1: Int, x2: Int, y2: Int, durationMs: Int) =
                 client.swipe(x1, y1, x2, y2, durationMs)
         }
+        screenView.listener = touchListener
+        screenFullView.listener = touchListener
 
         btnScreen.setOnClickListener {
-            if (screenActive) {
-                client.stopScreen()
-                screenActive = false
+            if (overlayContainer.visibility == View.VISIBLE && displayedFeature == Feature.SCREEN) {
+                minimizeOverlay()
             } else {
-                client.startScreen()
-                screenActive = true
+                openFeature(Feature.SCREEN)
             }
-            updateToggles()
         }
         btnMic.setOnClickListener {
-            if (micActive) {
-                client.stopMic()
-                micActive = false
+            if (overlayContainer.visibility == View.VISIBLE && displayedFeature == Feature.MIC) {
+                minimizeOverlay()
             } else {
-                client.startMic()
-                micActive = true
+                openFeature(Feature.MIC)
             }
-            updateToggles()
         }
         findViewById<Button>(R.id.btnCamFront).setOnClickListener {
-            client.startCamera("front")
-            tvStatus.text = "Requesting front camera…"
+            cameraFacing = "front"
+            openFeature(Feature.CAMERA)
         }
         findViewById<Button>(R.id.btnCamBack).setOnClickListener {
-            client.startCamera("back")
-            tvStatus.text = "Requesting rear camera…"
+            cameraFacing = "back"
+            openFeature(Feature.CAMERA)
         }
-        findViewById<Button>(R.id.btnCamOff).setOnClickListener {
-            client.stopCamera()
-            cameraView.visibility = View.GONE
-            tvStatus.text = "Camera stopped"
-        }
+        findViewById<Button>(R.id.btnCamOff).setOnClickListener { stopCamera() }
         findViewById<Button>(R.id.btnHome).setOnClickListener { client.key(3) }
         findViewById<Button>(R.id.btnBack).setOnClickListener { client.key(4) }
         findViewById<Button>(R.id.btnRecents).setOnClickListener { client.key(187) }
@@ -154,7 +207,37 @@ class SessionActivity : AppCompatActivity() {
         findViewById<Button>(R.id.btnClipboard).setOnClickListener { showClipboardDialog() }
         findViewById<Button>(R.id.btnSystem).setOnClickListener { showSystemDialog() }
         findViewById<Button>(R.id.btnDisconnect).setOnClickListener { disconnectAndFinish() }
-        onBackPressedDispatcher.addCallback(this) { disconnectAndFinish() }
+
+        findViewById<Button>(R.id.btnMinimize).setOnClickListener { minimizeOverlay() }
+        btnOverlayStop.setOnClickListener { stopDisplayedFeature() }
+        btnOverlayAudio.setOnClickListener { toggleSystemAudio() }
+        findViewById<Button>(R.id.btnFullFront).setOnClickListener {
+            cameraFacing = "front"
+            beginCamera("front")
+        }
+        findViewById<Button>(R.id.btnFullBack).setOnClickListener {
+            cameraFacing = "back"
+            beginCamera("back")
+        }
+        findViewById<Button>(R.id.btnFullCamOff).setOnClickListener { stopCamera() }
+
+        findViewById<Button>(R.id.miniExpand).setOnClickListener {
+            if (miniFeature != Feature.NONE) openFeature(miniFeature)
+        }
+        findViewById<Button>(R.id.miniClose).setOnClickListener {
+            if (miniFeature != Feature.NONE) stopFeature(miniFeature)
+        }
+
+        onBackPressedDispatcher.addCallback(this) {
+            when {
+                overlayContainer.visibility == View.VISIBLE -> minimizeOverlay()
+                miniCard.visibility == View.VISIBLE -> {
+                    miniCard.visibility = View.GONE
+                    miniFeature = Feature.NONE
+                }
+                else -> disconnectAndFinish()
+            }
+        }
 
         updateToggles()
         client.connect()
@@ -171,32 +254,59 @@ class SessionActivity : AppCompatActivity() {
                 tvStatus.text = "Secure session • ${peer.fingerprintHex.take(16)}…"
                 SessionLog.log("host", "Connected to ${peer.name}")
                 client.getInfo()
-                client.startScreen()
-                screenActive = true
-                updateToggles()
+                beginScreen()
             }
         }
 
         override fun onScreen(bitmap: Bitmap, deviceWidth: Int, deviceHeight: Int) {
             runOnUiThread {
+                latestScreen = bitmap
+                screenView.setFrame(bitmap, deviceWidth, deviceHeight)
+                screenFullView.setFrame(bitmap, deviceWidth, deviceHeight)
+                if (miniFeature == Feature.SCREEN) {
+                    miniImage.setImageBitmap(bitmap)
+                    miniLabel.text = "Remote screen"
+                }
+                if (!screenFramesReceived) {
+                    screenFramesReceived = true
+                    cancelScreenRetry()
+                }
                 if (!screenActive) {
                     screenActive = true
                     updateToggles()
                 }
-                screenView.setFrame(bitmap, deviceWidth, deviceHeight)
             }
         }
 
         override fun onCamera(bitmap: Bitmap, facing: String) {
             runOnUiThread {
+                latestCamera = bitmap
                 cameraView.setImageBitmap(bitmap)
                 cameraView.visibility = View.VISIBLE
+                cameraFullView.setImageBitmap(bitmap)
+                if (miniFeature == Feature.CAMERA) {
+                    miniImage.setImageBitmap(bitmap)
+                    miniLabel.text = "Camera ($facing)"
+                }
+                if (!cameraFramesReceived) {
+                    cameraFramesReceived = true
+                    cancelCameraRetry()
+                }
+                if (!cameraActive) cameraActive = true
                 tvStatus.text = "Camera: $facing"
             }
         }
 
         override fun onAudio(frame: AudioFrame) {
-            audio.write(frame)
+            micAudio.write(frame)
+            runOnUiThread {
+                micWaveView.pushPcm(frame.pcm)
+                if (miniFeature == Feature.MIC) miniWave.pushPcm(frame.pcm)
+            }
+        }
+
+        override fun onSystemAudio(frame: AudioFrame) {
+            systemAudio.write(frame)
         }
 
         override fun onEvent(name: String, data: JSONObject) {
@@ -205,12 +315,6 @@ class SessionActivity : AppCompatActivity() {
 
         override fun onError(message: String) {
             runOnUiThread {
-                if (message.contains("Screen", ignoreCase = true) ||
-                    message.contains("consent", ignoreCase = true)
-                ) {
-                    screenActive = false
-                    updateToggles()
-                }
                 tvStatus.text = message
                 toast(message)
             }
@@ -218,14 +322,282 @@ class SessionActivity : AppCompatActivity() {
 
         override fun onClosed(reason: String) {
             runOnUiThread {
-                screenActive = false
-                micActive = false
-                audio.stop()
-                cameraView.visibility = View.GONE
-                screenView.clear()
-                updateToggles()
+                resetRemoteState()
                 tvStatus.text = "Disconnected: $reason"
             }
+        }
+    }
+
+    private fun openFeature(feature: Feature) {
+        if (feature == Feature.NONE) return
+        displayedFeature = feature
+        miniFeature = Feature.NONE
+        miniCard.visibility = View.GONE
+        overlayContainer.visibility = View.VISIBLE
+        screenFullView.visibility = if (feature == Feature.SCREEN) View.VISIBLE else View.GONE
+        cameraFullView.visibility = if (feature == Feature.CAMERA) View.VISIBLE else View.GONE
+        micWaveView.visibility = if (feature == Feature.MIC) View.VISIBLE else View.GONE
+        cameraOverlayControls.visibility = if (feature == Feature.CAMERA) View.VISIBLE else View.GONE
+        btnOverlayAudio.visibility = if (feature == Feature.SCREEN) View.VISIBLE else View.GONE
+        overlayTopBar.visibility = View.VISIBLE
+        overlayTitle.text = when (feature) {
+            Feature.SCREEN -> "Remote screen • system audio"
+            Feature.CAMERA -> "Remote camera"
+            Feature.MIC -> "Remote microphone"
+            Feature.NONE -> ""
+        }
+        btnOverlayStop.text = when (feature) {
+            Feature.SCREEN -> "Stop screen"
+            Feature.CAMERA -> "Stop camera"
+            Feature.MIC -> "Stop mic"
+            Feature.NONE -> "Stop"
+        }
+        enterImmersive(true)
+
+        when (feature) {
+            Feature.SCREEN -> {
+                if (!screenActive) {
+                    beginScreen()
+                } else {
+                    client.startScreen()
+                    scheduleScreenRetry()
+                }
+            }
+            Feature.CAMERA -> {
+                cameraActive = true
+                beginCamera(cameraFacing)
+            }
+            Feature.MIC -> {
+                if (!micActive) {
+                    micActive = true
+                    client.startMic()
+                    updateToggles()
+                }
+            }
+            Feature.NONE -> Unit
+        }
+    }
+
+    private fun minimizeOverlay() {
+        if (overlayContainer.visibility != View.VISIBLE) return
+        val feature = displayedFeature
+        overlayContainer.visibility = View.GONE
+        displayedFeature = Feature.NONE
+        enterImmersive(false)
+        if (feature != Feature.NONE) {
+            miniFeature = feature
+            updateMiniContent()
+            miniCard.visibility = View.VISIBLE
+        }
+    }
+
+    private fun updateMiniContent() {
+        when (miniFeature) {
+            Feature.SCREEN -> {
+                miniImage.visibility = View.VISIBLE
+                miniWave.visibility = View.GONE
+                miniImage.setImageBitmap(latestScreen)
+                miniLabel.text = if (latestScreen == null) "Connecting to screen…" else "Remote screen"
+            }
+            Feature.CAMERA -> {
+                miniImage.visibility = View.VISIBLE
+                miniWave.visibility = View.GONE
+                miniImage.setImageBitmap(latestCamera)
+                miniLabel.text = if (latestCamera == null) "Connecting to camera…" else "Remote camera"
+            }
+            Feature.MIC -> {
+                miniImage.visibility = View.GONE
+                miniWave.visibility = View.VISIBLE
+                miniLabel.text = "Microphone live"
+            }
+            Feature.NONE -> Unit
+        }
+    }
+
+    private fun stopDisplayedFeature() {
+        val feature = if (displayedFeature != Feature.NONE) displayedFeature else miniFeature
+        stopFeature(feature)
+    }
+
+    private fun stopFeature(feature: Feature) {
+        when (feature) {
+            Feature.SCREEN -> stopScreen()
+            Feature.CAMERA -> stopCamera()
+            Feature.MIC -> stopMic()
+            Feature.NONE -> Unit
+        }
+    }
+
+    private fun beginScreen() {
+        screenDesired = true
+        screenFramesReceived = false
+        screenActive = true
+        systemAudioEnabled = true
+        btnOverlayAudio.text = "Mute audio"
+        updateToggles()
+        client.startScreen()
+        scheduleScreenRetry()
+    }
+
+    private fun beginCamera(facing: String) {
+        cameraFacing = facing
+        cameraDesired = true
+        cameraFramesReceived = false
+        cameraActive = true
+        client.startCamera(facing)
+        scheduleCameraRetry()
+    }
+
+    private fun stopScreen() {
+        screenDesired = false
+        screenActive = false
+        screenFramesReceived = false
+        cancelScreenRetry()
+        systemAudioEnabled = false
+        systemAudio.stop()
+        client.stopScreen()
+        if (displayedFeature == Feature.SCREEN) {
+            overlayContainer.visibility = View.GONE
+            displayedFeature = Feature.NONE
+            enterImmersive(false)
+        }
+        if (miniFeature == Feature.SCREEN) {
+            miniCard.visibility = View.GONE
+            miniFeature = Feature.NONE
+        }
+        updateToggles()
+        tvStatus.text = "Screen stopped"
+    }
+
+    private fun stopCamera() {
+        cameraDesired = false
+        cameraActive = false
+        cameraFramesReceived = false
+        cancelCameraRetry()
+        client.stopCamera()
+        cameraView.visibility = View.GONE
+        cameraView.setImageBitmap(null)
+        cameraFullView.setImageBitmap(null)
+        if (displayedFeature == Feature.CAMERA) {
+            overlayContainer.visibility = View.GONE
+            displayedFeature = Feature.NONE
+            enterImmersive(false)
+        }
+        if (miniFeature == Feature.CAMERA) {
+            miniCard.visibility = View.GONE
+            miniFeature = Feature.NONE
+        }
+        tvStatus.text = "Camera stopped"
+    }
+
+    private fun stopMic() {
+        micActive = false
+        client.stopMic()
+        micAudio.stop()
+        micWaveView.reset()
+        miniWave.reset()
+        if (displayedFeature == Feature.MIC) {
+            overlayContainer.visibility = View.GONE
+            displayedFeature = Feature.NONE
+            enterImmersive(false)
+        }
+        if (miniFeature == Feature.MIC) {
+            miniCard.visibility = View.GONE
+            miniFeature = Feature.NONE
+        }
+        updateToggles()
+        tvStatus.text = "Microphone stopped"
+    }
+
+    private fun toggleSystemAudio() {
+        systemAudioEnabled = !systemAudioEnabled
+        client.setSystemAudio(systemAudioEnabled)
+        btnOverlayAudio.text = if (systemAudioEnabled) "Mute audio" else "Unmute audio"
+        if (!systemAudioEnabled) systemAudio.stop()
+    }
+
+    private fun scheduleScreenRetry() {
+        cancelScreenRetry()
+        val runnable = object : Runnable {
+            private var attempts = 0
+            override fun run() {
+                if (!screenDesired || screenFramesReceived || !client.isConnected) return
+                if (attempts++ >= 15) return
+                client.startScreen()
+                mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
+            }
+        }
+        screenRetry = runnable
+        mainHandler.postDelayed(runnable, RETRY_INTERVAL_MS)
+    }
+
+    private fun scheduleCameraRetry() {
+        cancelCameraRetry()
+        val runnable = object : Runnable {
+            private var attempts = 0
+            override fun run() {
+                if (!cameraDesired || cameraFramesReceived || !client.isConnected) return
+                if (attempts++ >= 10) return
+                client.startCamera(cameraFacing)
+                mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
+            }
+        }
+        cameraRetry = runnable
+        mainHandler.postDelayed(runnable, RETRY_INTERVAL_MS)
+    }
+
+    private fun cancelScreenRetry() {
+        screenRetry?.let { mainHandler.removeCallbacks(it) }
+        screenRetry = null
+    }
+
+    private fun cancelCameraRetry() {
+        cameraRetry?.let { mainHandler.removeCallbacks(it) }
+        cameraRetry = null
+    }
+
+    private fun updateToggles() {
+        btnScreen.text = if (screenActive) "Screen ●" else "Screen"
+        btnMic.text = if (micActive) "Mic ●" else "Mic"
+    }
+
+    private fun enterImmersive(enter: Boolean) {
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        if (enter) {
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        if (overlayContainer.visibility == View.VISIBLE &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            (displayedFeature == Feature.SCREEN || displayedFeature == Feature.CAMERA)
+        ) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            runCatching { enterPictureInPictureMode(params) }
+        }
+        super.onUserLeaveHint()
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            overlayTopBar.visibility = View.GONE
+            cameraOverlayControls.visibility = View.GONE
+            miniCard.visibility = View.GONE
+        } else if (overlayContainer.visibility == View.VISIBLE) {
+            overlayTopBar.visibility = View.VISIBLE
+            cameraOverlayControls.visibility =
+                if (displayedFeature == Feature.CAMERA) View.VISIBLE else View.GONE
         }
     }
 
@@ -234,6 +606,11 @@ class SessionActivity : AppCompatActivity() {
             "status" -> {
                 val message = data.optString("message")
                 if (message.isNotEmpty()) tvStatus.text = message
+            }
+            "projection" -> {
+                if (data.optBoolean("ready") && screenDesired && !screenFramesReceived) {
+                    client.startScreen()
+                }
             }
             "info" -> showInfo(data)
             "apps" -> showApps(data)
@@ -245,9 +622,31 @@ class SessionActivity : AppCompatActivity() {
         }
     }
 
-    private fun updateToggles() {
-        btnScreen.text = if (screenActive) "Screen off" else "Screen"
-        btnMic.text = if (micActive) "Mic off" else "Mic"
+    private fun resetRemoteState() {
+        screenDesired = false
+        cameraDesired = false
+        screenActive = false
+        cameraActive = false
+        micActive = false
+        screenFramesReceived = false
+        cameraFramesReceived = false
+        cancelScreenRetry()
+        cancelCameraRetry()
+        micAudio.stop()
+        systemAudio.stop()
+        micWaveView.reset()
+        miniWave.reset()
+        overlayContainer.visibility = View.GONE
+        displayedFeature = Feature.NONE
+        miniCard.visibility = View.GONE
+        miniFeature = Feature.NONE
+        cameraView.visibility = View.GONE
+        cameraView.setImageBitmap(null)
+        cameraFullView.setImageBitmap(null)
+        screenView.clear()
+        screenFullView.clear()
+        enterImmersive(false)
+        updateToggles()
     }
 
     private fun showInfo(data: JSONObject) {
@@ -483,13 +882,17 @@ class SessionActivity : AppCompatActivity() {
 
     private fun disconnectAndFinish() {
         client.disconnect()
-        audio.stop()
+        micAudio.stop()
+        systemAudio.stop()
         finish()
     }
 
     override fun onDestroy() {
+        cancelScreenRetry()
+        cancelCameraRetry()
         if (::client.isInitialized) client.close()
-        audio.stop()
+        micAudio.stop()
+        systemAudio.stop()
         super.onDestroy()
     }
 

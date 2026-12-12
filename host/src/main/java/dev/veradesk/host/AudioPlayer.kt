@@ -5,8 +5,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import dev.veradesk.core.AudioFrame
 
-/** Plays remote PCM microphone audio. Recreates the track if the format changes. */
-class AudioPlayer {
+/** Plays remote PCM audio. Recreates the track if the format changes. */
+class AudioPlayer(
+    private val usage: Int = AudioAttributes.USAGE_MEDIA,
+    private val contentType: Int = AudioAttributes.CONTENT_TYPE_MUSIC
+) {
 
     private var track: AudioTrack? = null
     private var sampleRate = 0
@@ -37,8 +40,8 @@ class AudioPlayer {
             AudioTrack.Builder()
                 .setAudioAttributes(
                     AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .setUsage(usage)
+                        .setContentType(contentType)
                         .build()
                 )
                 .setAudioFormat(

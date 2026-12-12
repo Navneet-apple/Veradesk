@@ -24,6 +24,10 @@ class ControlledPrefs(context: Context) {
         get() = prefs.getString("device_name", Build.MODEL) ?: Build.MODEL
         set(value) = prefs.edit().putString("device_name", value).apply()
 
+    var autoSetupDone: Boolean
+        get() = prefs.getBoolean("auto_setup_done", false)
+        set(value) = prefs.edit().putBoolean("auto_setup_done", value).apply()
+
     companion object {
         const val SERVER_PORT = 45871
     }

@@ -10,6 +10,7 @@ object WireType {
     const val SCREEN: Byte = 2
     const val CAMERA: Byte = 3
     const val AUDIO: Byte = 4
+    const val SYSTEM_AUDIO: Byte = 5
 }
 
 object Kind {
@@ -22,6 +23,8 @@ object Kind {
 object Cmd {
     const val SCREEN_START = "screen_start"
     const val SCREEN_STOP = "screen_stop"
+    const val SCREEN_AUDIO_START = "screen_audio_start"
+    const val SCREEN_AUDIO_STOP = "screen_audio_stop"
     const val CAMERA_START = "camera_start"
     const val CAMERA_STOP = "camera_stop"
     const val MIC_START = "mic_start"
@@ -52,6 +55,7 @@ object Ev {
     const val NOTIFICATIONS = "notifications"
     const val CLIPBOARD = "clipboard"
     const val PONG = "pong"
+    const val PROJECTION = "projection"
 }
 
 object Capability {
@@ -64,8 +68,20 @@ object Capability {
     const val SYSTEM = "system"
     const val NOTIFICATIONS = "notifications"
     const val CLIPBOARD = "clipboard"
+    const val SCREEN_AUDIO = "screenaudio"
 
-    val all = listOf(SCREEN, INPUT, CAMERA, MIC, DEVICE, FILES, SYSTEM, NOTIFICATIONS, CLIPBOARD)
+    val all = listOf(
+        SCREEN,
+        SCREEN_AUDIO,
+        INPUT,
+        CAMERA,
+        MIC,
+        DEVICE,
+        FILES,
+        SYSTEM,
+        NOTIFICATIONS,
+        CLIPBOARD
+    )
 }
 
 data class ScreenFrame(

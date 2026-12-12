@@ -1,5 +1,6 @@
 package dev.veradesk.host
 
+import android.content.ClipboardManager
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -11,6 +12,8 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import dev.veradesk.core.DiscoveredDevice
+import dev.veradesk.core.PairingInvite
+import dev.veradesk.core.PairingInviteData
 import dev.veradesk.core.PairingStore
 import dev.veradesk.core.Role
 import dev.veradesk.core.SessionLog
@@ -75,6 +78,7 @@ class HostActivity : AppCompatActivity() {
             relayGroup.visibility = if (checked) View.VISIBLE else View.GONE
         }
         btnDiscover.setOnClickListener { toggleDiscovery() }
+        findViewById<Button>(R.id.btnPasteInvite).setOnClickListener { pasteInvite() }
         findViewById<Button>(R.id.btnConnect).setOnClickListener { connect() }
         findViewById<Button>(R.id.btnForget).setOnClickListener {
             PairingStore(this, Role.HOST).clearPeerPin()
@@ -88,6 +92,45 @@ class HostActivity : AppCompatActivity() {
         SessionLog.removeListener(logListener)
         stopDiscovery()
         super.onDestroy()
+    }
+
+    private fun pasteInvite() {
+        val manager = getSystemService(ClipboardManager::class.java)
+        val clip = manager.primaryClip
+        val text = if (clip != null && clip.itemCount > 0) {
+            clip.getItemAt(0).coerceToText(this)?.toString().orEmpty()
+        } else {
+            ""
+        }
+        val invite = PairingInvite.decode(text)
+        if (invite == null) {
+            toast("Clipboard does not contain a Veradesk invite")
+            return
+        }
+        applyInvite(invite)
+    }
+
+    private fun applyInvite(invite: PairingInviteData) {
+        if (invite.host.isNotEmpty()) etHost.setText(invite.host)
+        etPort.setText(invite.port.toString())
+        etCode.setText(invite.code)
+        cbRelay.isChecked = invite.relay
+        if (invite.relay) {
+            etRelayHost.setText(invite.relayHost)
+            etRelayPort.setText(invite.relayPort.toString())
+            etRoom.setText(invite.room)
+        }
+        val ready = if (invite.relay) {
+            invite.relayHost.isNotEmpty() && invite.room.length >= 4
+        } else {
+            invite.host.isNotEmpty()
+        }
+        if (ready) {
+            tvStatus.text = "Invite loaded. Connecting…"
+            connect()
+        } else {
+            tvStatus.text = "Invite loaded. Enter the device IP address, then tap Connect."
+        }
     }
 
     private fun connect() {

@@ -14,19 +14,19 @@ allowlisted system operations, not for a remote root shell.
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Screen viewing | Implemented | Android MediaProjection consent is always required |
+| Screen viewing | Implemented | Fullscreen host viewer with minimize/PiP; Android shows one system consent per session |
+| System/playback audio | Implemented | Captured with the screen stream via Android playback capture (best effort) |
 | Touch, swipe, text, keys | Implemented | Requires root; uses allowlisted `input` commands |
-| Camera stream | Implemented | Root grant for permission; user-visible camera indicators remain |
-| Microphone stream | Implemented | Root grant for permission; user-visible mic indicators remain |
+| Camera stream | Implemented | Fullscreen viewer with in-view camera controls; user-visible indicators remain |
+| Microphone stream | Implemented | Fullscreen live waveform; user-visible mic indicators remain |
 | Device information | Implemented | Root-only extras appear only after root is granted |
 | App list | Implemented | Third-party packages |
 | File list/read | Implemented | Restricted roots and 6 MB transfer cap |
 | Notifications | Implemented | Requires notification-listener access |
 | Clipboard | Best effort | Modern Android background-clipboard restrictions apply |
 | Reboot/power/Wi-Fi/data/Bluetooth | Best effort | Implemented through allowlisted system commands |
-| System/playback audio | Not implemented | Android capture restrictions make this unreliable |
 | Internet/NAT traversal | Relay | Both peers dial the relay; no inbound port forwarding needed |
-| Screen consent bypass | Not possible | This is an Android security boundary |
+| Screen consent bypass | Not possible | Android requires a visible system confirmation; Veradesk prompts it automatically |
 
 ## Requirements
 
@@ -60,33 +60,33 @@ in the current development environment.
 
 ### Controlled device
 
-1. Install and open `controlled-debug.apk`.
-2. Tap **Grant root** and approve the prompt in Magisk/KernelSU/APatch. This
-   grants camera, microphone, notification and media-read permissions and
-   enables the notification listener. Android may still show camera/microphone privacy
-   indicators.
-3. Tap **Authorize screen sharing** and accept the Android consent dialog.
-4. Optional: enter the relay host/port, enable **Relay**, then tap **Apply**.
-5. Tap **Start service** and keep the foreground notification alive.
-6. Give the host the displayed IP address, port `45871`, pairing code, and
-   relay room if relay is enabled.
+1. Install and open `controlled-debug.apk`. The app requests camera,
+   microphone and notification permissions automatically. If a root manager is
+   present it also grants them in one step and enables notification access.
+2. Follow **Step 1–3** on screen. Tap **Set everything up automatically** to
+   grant permissions, start the agent and open the screen-capture prompt.
+3. Accept Android's screen-capture confirmation. This is the only system
+   dialog Android allows and it lasts for the current session.
+4. In **Step 4**, tap **Copy connection invite** (or **Share invite…**) and send
+   it to the helper. It contains the LAN address, port, pairing code and relay
+   settings.
 
-The screen consent is intentionally requested by the controlled user. Android
-does not provide a root-safe way for another app to silently approve
-MediaProjection.
+Android does not provide a root-safe way for another app to silently approve
+MediaProjection, so the system confirmation always appears. Veradesk asks for
+it automatically instead of hiding it behind separate setup steps.
 
 ### Host device
 
 1. Install and open `host-debug.apk`.
-2. Enter the controlled device's IP and port, or tap **Discover on Wi-Fi**.
-3. Enter the pairing code shown on the controlled device.
-4. For different networks, enable **Connect through relay**, then enter the
-   relay host/port, room and the same pairing code.
-5. Tap **Connect**.
+2. Tap **Paste invite from clipboard** and the host fills everything in and
+   connects automatically. You can also tap **Search on this Wi-Fi**, select
+   the controlled device, enter the pairing code and tap **Connect**.
+3. For different networks, enable **Both devices are on different networks
+   (use relay)** and enter the relay host/port, room and pairing code.
 
 The first successful connection pins the controlled device identity. If the
 controlled app is reinstalled, its identity changes; use **Forget pinned
-identity** on the host before reconnecting.
+device identity** on the host before reconnecting.
 
 ## Relay
 
@@ -130,9 +130,11 @@ See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model.
   notification-listener access can be granted with `su`, but Android 14
   foreground-service types, privacy indicators and screen consent still apply.
   Remote commands are allowlisted; there is no arbitrary remote `sh`.
-- **System audio removed from v1.** Android restricts playback capture and
-  routes it inconsistently. Microphone audio is implemented; internal audio is
-  documented as unsupported rather than pretending it works.
+- **System audio is best effort.** Screen streaming captures device playback
+  with Android's `AudioPlaybackCaptureConfiguration`. Apps that opt out of
+  playback capture stay silent, and some OEMs route audio differently. Audio is
+  carried separately from the microphone stream, so the screen viewer never
+  accidentally turns on the microphone.
 - **Files are deliberately limited.** The controlled bridge only reads under
   `/sdcard`, `/storage/emulated`, `/data/media` and `/data/local/tmp`, with a
   6 MB cap per transfer. This avoids turning the app into a general filesystem

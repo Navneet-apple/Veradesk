@@ -5,8 +5,8 @@
 | Module | Package | Responsibility |
 | --- | --- | --- |
 | `:core` | `dev.veradesk.core` | Identity, pairing, crypto, secure channel, framing, discovery, relay client, shared constants |
-| `:host` | `dev.veradesk.host` | Discovery/manual connect UI, remote screen view, gesture mapping, audio playback, session controls |
-| `:controlled` | `dev.veradesk.controlled` | Foreground service, root bootstrap, screen/camera/mic capture, input injection, files, notifications, clipboard, system actions |
+| `:host` | `dev.veradesk.host` | Invite/discovery UI, fullscreen screen/camera/mic viewers, mini player, gesture mapping, audio playback, session controls |
+| `:controlled` | `dev.veradesk.controlled` | Foreground service, automatic permission bootstrap, screen/camera/mic/system-audio capture, input injection, files, notifications, clipboard, system actions |
 | `relay` | Node.js | Stateless room matcher and encrypted byte pipe |
 
 The apps do not share a process. They share only the wire protocol in `:core`.
@@ -27,7 +27,7 @@ Host                         Relay (optional)                Controlled
  |-- screen_start ----------------------------------------------->|
  |<- SCREEN frames (JPEG + native display size) ------------------|
  |-- input_tap / input_swipe / input_text ----------------------->|
- |<- CAMERA frames, AUDIO frames, status/error events ------------|
+ |<- CAMERA frames, AUDIO/SYSTEM_AUDIO frames, status/error events-|
  |-- disconnect (or socket close) ------------------------------->|
 ```
 
@@ -86,6 +86,8 @@ encoded in the payload header rather than JSON to avoid per-frame JSON cost.
 - `CameraStreamer` uses Camera2 with a JPEG `ImageReader`; the requested camera
   facing falls back to the first available camera.
 - `MicStreamer` reads 16 kHz mono PCM and sends `AUDIO` frames.
+- `SystemAudioStreamer` captures media/game playback from the active
+  MediaProjection and sends `SYSTEM_AUDIO` frames alongside the screen.
 - `InputInjector` keeps a local `su` shell open for allowlisted `input`
   commands. Coordinates and key codes are integers; text is sanitized.
 - `FileBridge`, `DeviceInfoProvider`, `ClipboardBridge` and `SystemActions`
@@ -98,9 +100,13 @@ encoded in the payload header rather than JSON to avoid per-frame JSON cost.
   and event dispatch on a background thread.
 - `RemoteScreenView` letterboxes the latest frame and maps taps/swipes back to
   the controlled device's native pixel coordinates.
-- `AudioPlayer` plays PCM through `AudioTrack` with a small buffer.
+- `AudioPlayer` plays PCM through `AudioTrack`; microphone and system audio use
+  separate players so they can be muted independently.
+- `MicWaveView` renders a live amplitude waveform for microphone frames.
 - `SessionActivity` exposes screen, mic, camera, text, key, files, clipboard,
-  notifications, device info, app list and system actions.
+  notifications, device info, app list and system actions. Screen and camera
+  open fullscreen with minimize, a floating mini player and Picture-in-Picture
+  when the host leaves the app.
 
 ## Failure behavior
 

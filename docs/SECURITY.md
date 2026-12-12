@@ -127,7 +127,10 @@ rejected after canonicalization.
 
 - A compromised host or controlled device is outside the threat model.
 - A malicious root manager or a compromised `su` binary can do anything.
-- Screen content is visible to the person holding the host device.
+- Screen content and captured system/playback audio are visible to the person
+  holding the host device. Apps may opt out of playback capture.
+- A connection invite contains the pairing code. Send it only through a
+  channel you trust, just like the code itself.
 - The relay can log connection metadata and block service.
 - Clipboard, notification and system-control behavior varies by OEM/Android
   version and may fail silently.

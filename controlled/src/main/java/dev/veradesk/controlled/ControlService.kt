@@ -67,6 +67,9 @@ class ControlService : Service() {
         var serviceRunning: Boolean = false
             private set
 
+        @Volatile
+        var projectionReady: Boolean = false
+
         fun start(context: Context) {
             val intent = Intent(context, ControlService::class.java).setAction(ACTION_START)
             context.startForegroundService(intent)
@@ -135,6 +138,9 @@ class ControlService : Service() {
     private var micStreamer: MicStreamer? = null
 
     @Volatile
+    private var systemAudioStreamer: SystemAudioStreamer? = null
+
+    @Volatile
     private var pendingProjection: MediaProjection? = null
 
     private var activeTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
@@ -194,16 +200,21 @@ class ControlService : Service() {
                     if (projection != null) {
                         screenStreamer?.stop()
                         screenStreamer = null
+                        stopSystemAudio()
                         val oldProjection = pendingProjection
                         pendingProjection = projection
+                        projectionReady = true
                         if (oldProjection != null && oldProjection !== projection) {
                             runCatching { oldProjection.stop() }
                         }
                         SessionLog.log("screen", "Screen capture authorized for this service session")
                         notifyStatus("Screen capture authorized. Host can start streaming.")
+                        notifyProjection(true)
                     } else {
+                        projectionReady = false
                         SessionLog.log("screen", "MediaProjection consent token was rejected")
                         notifyStatus("Screen authorization could not be activated. Re-open the controlled app and try again.")
+                        notifyProjection(false)
                     }
                 }
             }
@@ -238,6 +249,7 @@ class ControlService : Service() {
     override fun onDestroy() {
         running.set(false)
         serviceRunning = false
+        projectionReady = false
         session?.close()
         session = null
         runCatching { serverSocket?.close() }
@@ -467,7 +479,28 @@ class ControlService : Service() {
 
             Cmd.SCREEN_STOP -> {
                 screenStreamer?.setStreaming(false)
+                stopSystemAudio()
                 status(current, "Screen streaming stopped")
+            }
+
+            Cmd.SCREEN_AUDIO_START -> {
+                if (!requireCapability(current, Capability.SCREEN)) return
+                if (!requireCapability(current, Capability.SCREEN_AUDIO)) return
+                val projection = pendingProjection
+                if (projection == null) {
+                    current.error("Allow screen sharing on the controlled device before enabling system audio")
+                    return
+                }
+                if (startSystemAudio(projection)) {
+                    status(current, "System audio streaming")
+                } else {
+                    status(current, "System audio is not available")
+                }
+            }
+
+            Cmd.SCREEN_AUDIO_STOP -> {
+                stopSystemAudio()
+                status(current, "System audio muted")
             }
 
             Cmd.CAMERA_START -> {
@@ -572,9 +605,10 @@ class ControlService : Service() {
     private fun startScreen(current: Session, data: JSONObject) {
         val projection = pendingProjection
         if (projection == null) {
+            notifyProjection(false)
             current.error(
-                "Screen sharing needs consent on the controlled device. " +
-                    "Open Veradesk Controlled and tap Authorize screen sharing."
+                "Screen sharing is not allowed yet. Open Veradesk Controlled on the " +
+                    "remote device and allow screen sharing."
             )
             return
         }
@@ -588,7 +622,10 @@ class ControlService : Service() {
                 },
                 onStopped = {
                     pendingProjection = null
+                    projectionReady = false
                     screenStreamer = null
+                    stopSystemAudio()
+                    notifyProjection(false)
                     notificationText = "Screen authorization ended"
                     updateNotification()
                 }
@@ -599,13 +636,24 @@ class ControlService : Service() {
         val started = screenStreamer?.start(projection, quality, maxFps) == true
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
-            status(current, "Screen streaming started")
+            val audio = if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) startSystemAudio(projection) else false
+            status(
+                current,
+                if (audio) "Screen and system audio streaming" else "Screen streaming started"
+            )
         } else {
             current.error("Unable to start screen streaming")
         }
     }
 
     private fun startCamera(current: Session, facing: String) {
+        if (!ensurePermission(Manifest.permission.CAMERA)) {
+            current.error(
+                "Camera permission is not granted on the controlled device. " +
+                    "Use Grant all permissions in Veradesk Controlled."
+            )
+            return
+        }
         ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA)
         if (cameraStreamer == null) {
             cameraStreamer = CameraStreamer(
@@ -625,6 +673,13 @@ class ControlService : Service() {
     }
 
     private fun startMic(current: Session) {
+        if (!ensurePermission(Manifest.permission.RECORD_AUDIO)) {
+            current.error(
+                "Microphone permission is not granted on the controlled device. " +
+                    "Use Grant all permissions in Veradesk Controlled."
+            )
+            return
+        }
         ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
         if (micStreamer == null) {
             micStreamer = MicStreamer(
@@ -643,6 +698,42 @@ class ControlService : Service() {
         }
     }
 
+    private fun startSystemAudio(projection: MediaProjection): Boolean {
+        if (!ensurePermission(Manifest.permission.RECORD_AUDIO)) return false
+        val streamer = systemAudioStreamer ?: SystemAudioStreamer(
+            context = this,
+            onFrame = { frame -> sendSystemAudio(frame) },
+            onError = { message ->
+                SessionLog.log("audio", message)
+                session?.error(message)
+            }
+        ).also { systemAudioStreamer = it }
+        if (streamer.start(projection)) return true
+        if (!streamer.streaming) {
+            systemAudioStreamer = null
+        }
+        return false
+    }
+
+    private fun stopSystemAudio() {
+        systemAudioStreamer?.stop()
+        systemAudioStreamer = null
+    }
+
+    /**
+     * Attempts a best-effort grant through root so a host command is not blocked
+     * by a runtime permission that was never accepted in the UI.
+     */
+    private fun ensurePermission(permission: String): Boolean {
+        if (checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED) return true
+        rootManager.exec("pm grant $packageName $permission", 8_000)
+        return checkSelfPermission(permission) == PackageManager.PERMISSION_GRANTED
+    }
+
+    private fun notifyProjection(ready: Boolean) {
+        session?.event(Ev.PROJECTION, JSONObject().put("ready", ready))
+    }
+
     private fun sendScreen(frame: ScreenFrame) {
         val current = session ?: return
         current.send(WireType.SCREEN, Frames.screen(frame))
@@ -658,11 +749,17 @@ class ControlService : Service() {
         current.send(WireType.AUDIO, Frames.audio(frame))
     }
 
+    private fun sendSystemAudio(frame: AudioFrame) {
+        val current = session ?: return
+        current.send(WireType.SYSTEM_AUDIO, Frames.audio(frame))
+    }
+
     private fun stopMedia() {
         cameraStreamer?.stop()
         cameraStreamer = null
         micStreamer?.stop()
         micStreamer = null
+        stopSystemAudio()
         screenStreamer?.setStreaming(false)
     }
 

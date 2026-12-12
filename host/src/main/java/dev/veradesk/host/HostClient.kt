@@ -46,6 +46,7 @@ class HostClient(
         fun onScreen(bitmap: Bitmap, deviceWidth: Int, deviceHeight: Int)
         fun onCamera(bitmap: Bitmap, facing: String)
         fun onAudio(frame: AudioFrame)
+        fun onSystemAudio(frame: AudioFrame)
         fun onEvent(name: String, data: JSONObject)
         fun onError(message: String)
         fun onClosed(reason: String)
@@ -150,6 +151,7 @@ class HostClient(
                         listener.onCamera(bitmap, camera.facing)
                     }
                     WireType.AUDIO -> listener.onAudio(Frames.unpackAudio(frame.payload))
+                    WireType.SYSTEM_AUDIO -> listener.onSystemAudio(Frames.unpackAudio(frame.payload))
                 }
             }
         } catch (eof: EOFException) {
@@ -185,8 +187,16 @@ class HostClient(
     private fun decode(bytes: ByteArray): Bitmap? =
         runCatching { BitmapFactory.decodeByteArray(bytes, 0, bytes.size) }.getOrNull()
 
-    fun startScreen() = send(Frames.command(Cmd.SCREEN_START, JSONObject().put("quality", 55).put("maxFps", 10)))
+    fun startScreen(quality: Int = 58, maxFps: Int = 12) = send(
+        Frames.command(
+            Cmd.SCREEN_START,
+            JSONObject().put("quality", quality).put("maxFps", maxFps)
+        )
+    )
     fun stopScreen() = send(Frames.command(Cmd.SCREEN_STOP))
+    fun setSystemAudio(enabled: Boolean) = send(
+        Frames.command(if (enabled) Cmd.SCREEN_AUDIO_START else Cmd.SCREEN_AUDIO_STOP)
+    )
     fun startCamera(facing: String) = send(Frames.command(Cmd.CAMERA_START, JSONObject().put("facing", facing)))
     fun stopCamera() = send(Frames.command(Cmd.CAMERA_STOP))
     fun startMic() = send(Frames.command(Cmd.MIC_START))
