@@ -90,26 +90,36 @@
                 <TextView
                     android:id="@+id/rowRoot"
                     style="@style/Veradesk.CheckRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="○  Root superuser access" />
 
                 <TextView
                     android:id="@+id/rowPermissions"
                     style="@style/Veradesk.CheckRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="○  Runtime permissions (camera, mic, storage, notifications)" />
 
                 <TextView
                     android:id="@+id/rowAppOps"
                     style="@style/Veradesk.CheckRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="○  System AppOps &amp; notification listener" />
 
                 <TextView
                     android:id="@+id/rowBattery"
                     style="@style/Veradesk.CheckRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="○  Battery / Doze exemption" />
 
                 <TextView
                     android:id="@+id/rowDaemon"
                     style="@style/Veradesk.CheckRow"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:text="○  Root capture &amp; input daemon" />
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
