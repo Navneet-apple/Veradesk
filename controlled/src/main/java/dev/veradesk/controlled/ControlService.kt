@@ -34,6 +34,7 @@ import dev.veradesk.core.Role
 import dev.veradesk.core.ScreenFrame
 import dev.veradesk.core.SecureChannel
 import dev.veradesk.core.SessionLog
+import dev.veradesk.core.VideoFrame
 import dev.veradesk.core.VeradeskAdvertiser
 import dev.veradesk.core.WireType
 import org.json.JSONArray
@@ -82,6 +83,15 @@ class ControlService : Service() {
 
         @Volatile
         var connectedHost: String? = null
+
+        /**
+         * Screen streaming is available whenever the privileged root daemon is
+         * connected, even with no MediaProjection consent token. MediaProjection
+         * is only a fallback when the daemon is unavailable.
+         */
+        fun canStreamScreen(): Boolean = daemonHealthy || projectionReady
+
+        fun hasScreenPermission(): Boolean = canStreamScreen()
 
         fun start(context: Context) {
             val intent = Intent(context, ControlService::class.java).setAction(ACTION_START)
@@ -707,6 +717,15 @@ class ControlService : Service() {
             }
         }
 
+        if (!canStreamScreen()) {
+            notifyProjection(false)
+            current.error(
+                "Screen sharing is not available yet. The root capture daemon is not " +
+                    "connected and no screen capture consent has been granted."
+            )
+            return
+        }
+
         val projection = pendingProjection
         if (projection == null) {
             notifyProjection(false)
@@ -850,6 +869,7 @@ class ControlService : Service() {
                 context = this,
                 rootManager = rootManager,
                 onFrame = { frame -> sendScreen(frame) },
+                onVideo = { frame -> sendVideo(frame) },
                 onEvent = { event -> handleDaemonEvent(event) },
                 onSystemAudio = { frame -> sendSystemAudio(frame) },
                 onFailure = { message ->
@@ -877,6 +897,7 @@ class ControlService : Service() {
         when (event.optString("event")) {
             "resize" -> session?.event(Ev.DISPLAY_RESIZE, event)
             "capture_mode" -> {
+                daemonHealthy = true
                 captureMode = event.optString("mode", "root")
                 session?.event(Ev.CAPTURE_MODE, event)
             }
@@ -927,6 +948,11 @@ class ControlService : Service() {
     private fun sendScreen(frame: ScreenFrame) {
         val current = session ?: return
         current.send(WireType.SCREEN, Frames.screen(frame))
+    }
+
+    private fun sendVideo(frame: VideoFrame) {
+        val current = session ?: return
+        current.send(WireType.VIDEO, Frames.video(frame))
     }
 
     private fun sendCamera(frame: CameraFrame) {

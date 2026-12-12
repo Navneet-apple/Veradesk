@@ -1,27 +1,26 @@
 package dev.veradesk.controlled.daemon
 
+import android.content.Context
+import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.PixelFormat
-import android.hardware.display.VirtualDisplay
-import android.media.AudioFormat
-import android.media.AudioRecord
-import android.media.Image
-import android.media.ImageReader
-import android.media.MediaRecorder
+import android.graphics.Rect
+import android.media.MediaCodec
+import android.media.MediaCodecInfo
+import android.media.MediaFormat
 import android.os.Build
-import android.os.Handler
-import android.os.HandlerThread
+import android.os.Bundle
 import android.os.Looper
+import android.os.Process
 import android.os.SystemClock
-import android.net.LocalServerSocket
-import android.net.LocalSocket
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import dev.veradesk.core.AudioFrame
 import dev.veradesk.core.Frames
 import dev.veradesk.core.ScreenFrame
+import dev.veradesk.core.VideoFrame
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.BufferedInputStream
@@ -29,43 +28,63 @@ import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
 import java.io.DataInputStream
 import java.io.DataOutputStream
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Privileged capture/input daemon launched through `app_process` with the APK on
  * the classpath:
  *
  * ```
- * CLASSPATH=$(pm path dev.veradesk.controlled | cut -d: -f2) \
- *   app_process / dev.veradesk.controlled.daemon.RootCaptureDaemon \
- *   --socket veradesk_daemon --token <token>
+ * APK=$(pm path dev.veradesk.controlled | head -n 1 | cut -d: -f2)
+ * CLASSPATH=$APK app_process64 / dev.veradesk.controlled.daemon.RootCaptureDaemon \
+ *   --port 45873 --token <token>
  * ```
+ *
+ * SELinux prevents `untrusted_app` processes from connecting to a root-owned
+ * abstract `LocalSocket`, so the daemon listens on loopback TCP
+ * (`127.0.0.1:<port>`) and authenticates every connection with the random
+ * per-launch `--token` supplied by [dev.veradesk.controlled.RootDaemonClient].
+ * The client captures this process's stdout/stderr and forwards every line to
+ * the live Logs tab and logcat, so startup crashes are never silent.
+ *
+ * The virtual display renders into a MediaCodec `video/avc` input surface. The
+ * encoder is configured to emit SPS/PPS immediately and a sync frame whenever a
+ * host connects or wakes the device, so the host can decode without consent.
  *
  * It owns a secure mirroring virtual display so the lock screen and FLAG_SECURE
  * windows render instead of black frames, injects MotionEvent/KeyEvent objects
  * in-process (no per-event `su`), keeps the encoder alive with a partial wake
  * lock, and can switch the physical panel off while the capture continues.
- *
- * Frames are sent over the abstract Unix socket `@veradesk_daemon` using the
- * existing [Frames] screen envelope, so the host does not need a second video
- * pipeline. The daemon is started and supervised by AgentService and always
- * falls back to MediaProjection when privileged capture is unavailable.
  */
 object RootCaptureDaemon {
 
-    const val SOCKET_NAME = "veradesk_daemon"
-    internal const val PROTOCOL_VERSION = 1
+    const val LOOPBACK = "127.0.0.1"
+    const val DEFAULT_PORT = 45873
+    internal const val PROTOCOL_VERSION = 2
+
+    /** Marker consumed by RootDaemonClient to relaunch under UID 2000. */
+    internal const val UID2000_REQUIRED_MARKER = "VERADESK_UID2000_REQUIRED"
+
+    /** Fake application context so shell-UID launches report a useful package. */
+    @Volatile
+    internal var appContext: Context? = null
+
+    internal const val SHELL_UID = 2000
 
     @JvmStatic
     fun main(args: Array<String>) {
-        var socketName = SOCKET_NAME
+        var port = DEFAULT_PORT
         var token = ""
         var index = 0
         while (index < args.size) {
             when (args[index]) {
-                "--socket" -> socketName = args.getOrNull(++index) ?: socketName
+                "--port" -> port = args.getOrNull(++index)?.toIntOrNull() ?: port
+                "--socket" -> Unit // legacy argument; loopback TCP replaced LocalSocket
                 "--token" -> token = args.getOrNull(++index).orEmpty()
             }
             index++
@@ -74,27 +93,85 @@ object RootCaptureDaemon {
             log("Refusing to start without a session token")
             return
         }
-        Looper.prepareMainLooper()
-        val server = DaemonServer(socketName, token)
+        initializeFramework()
+        val uid = Process.myUid()
+        val packageName = if (uid == SHELL_UID) "com.android.shell" else "dev.veradesk.controlled"
+        appContext = FakeContext(RootCaptureDaemon::class.java.classLoader, packageName)
+        log("Starting daemon uid=$uid sdk=${Build.VERSION.SDK_INT} opPackage=$packageName")
+        val server = DaemonServer(port, token)
         runCatching { server.serve() }
-            .onFailure { log("Daemon stopped: ${it.message}") }
+            .onFailure { log("Daemon stopped: ${it.stackTraceToString()}") }
+    }
+
+    /**
+     * Initializes just enough of the Android runtime for framework services to
+     * be usable from app_process. Both calls are guarded because a few ROMs
+     * initialize the main looper differently, and `systemMain()` throws on some
+     * builds when called twice.
+     */
+    private fun initializeFramework() {
+        runCatching { Looper.prepareMainLooper() }
+            .onFailure { log("Looper.prepareMainLooper failed: ${it.message}") }
+        runCatching {
+            val activityThread = Class.forName("android.app.ActivityThread")
+            val main = activityThread.getMethod("systemMain").invoke(null)
+            val systemContext = runCatching {
+                activityThread.getMethod("getSystemContext").invoke(main)
+            }.getOrNull()
+            log(
+                "ActivityThread.systemMain ready" +
+                    if (systemContext != null) " (systemContext available)" else ""
+            )
+        }.onFailure {
+            log("ActivityThread.systemMain skipped: ${it.message ?: it.javaClass.simpleName}")
+        }
     }
 
     internal fun log(message: String) {
-        System.err.println("[veradesk-daemon] $message")
+        val line = "[veradesk-daemon] $message"
+        System.err.println(line)
+        System.err.flush()
+        runCatching { android.util.Log.i("VeradeskDaemon", message) }
     }
 }
 
-/** Abstract Unix socket server, one authenticated client at a time. */
+/**
+ * Minimal context for shell-UID launches. `getOpPackageName()` is what the
+ * framework checks when an app_process client talks to system services.
+ */
+internal class FakeContext(
+    classLoader: ClassLoader?,
+    private val opPackage: String
+) : ContextWrapper(null) {
+    init {
+        // ContextWrapper has no getClassLoader override; nothing else is needed.
+        @Suppress("UNUSED_VARIABLE")
+        val ignored = classLoader
+    }
+
+    override fun getOpPackageName(): String = opPackage
+    override fun getPackageName(): String = opPackage
+    override fun getApplicationInfo(): android.content.pm.ApplicationInfo =
+        android.content.pm.ApplicationInfo().apply {
+            packageName = opPackage
+            uid = Process.myUid()
+        }
+}
+
+/** Loopback TCP server, one authenticated client at a time. */
 private class DaemonServer(
-    private val socketName: String,
+    private val port: Int,
     private val token: String
 ) {
     private val running = AtomicBoolean(true)
 
     fun serve() {
-        val server = LocalServerSocket(socketName)
-        RootCaptureDaemon.log("Listening on @$socketName")
+        val address = InetAddress.getByName(RootCaptureDaemon.LOOPBACK)
+        val server = ServerSocket().apply {
+            reuseAddress = true
+            bind(InetSocketAddress(address, port), 8)
+        }
+        RootCaptureDaemon.log("Listening on ${RootCaptureDaemon.LOOPBACK}:$port")
         while (running.get()) {
             val client = try {
                 server.accept()
@@ -103,16 +180,17 @@ private class DaemonServer(
                 break
             }
             runCatching { handle(client) }
-                .onFailure { RootCaptureDaemon.log("client error: ${it.message}") }
+                .onFailure { RootCaptureDaemon.log("client error: ${it.stackTraceToString()}") }
             runCatching { client.close() }
         }
         runCatching { server.close() }
     }
 
-    private fun handle(client: LocalSocket) {
+    private fun handle(client: Socket) {
         val input = DataInputStream(BufferedInputStream(client.inputStream))
         val output = DataOutputStream(BufferedOutputStream(client.outputStream))
 
+        runCatching { client.soTimeout = 5_000 }
         val presented = input.readUTF()
         if (presented != token) {
             output.writeUTF("DENY")
@@ -123,7 +201,8 @@ private class DaemonServer(
         output.writeUTF("OK")
         output.writeInt(RootCaptureDaemon.PROTOCOL_VERSION)
         output.flush()
-        RootCaptureDaemon.log("Authenticated AgentService client")
+        runCatching { client.soTimeout = 0 }
+        RootCaptureDaemon.log("Authenticated ControlService client from ${client.remoteSocketAddress}")
 
         val connection = DaemonConnection(output)
         val capture = DaemonCapture(connection)
@@ -148,10 +227,14 @@ private class DaemonServer(
 
     private fun dispatch(command: JSONObject, capture: DaemonCapture, connection: DaemonConnection) {
         when (command.optString("cmd")) {
-            "start" -> capture.start(
-                quality = command.optInt("quality", 55),
-                maxFps = command.optInt("fps", 12)
-            )
+            "start" -> {
+                capture.start(
+                    quality = command.optInt("quality", 55),
+                    maxFps = command.optInt("fps", 12)
+                )
+                // A newly connected host needs SPS/PPS and a decodable key frame.
+                capture.requestKeyFrame()
+            }
             "stop" -> capture.stop()
             "audio_start" -> connection.result(
                 command.optString("id"),
@@ -193,10 +276,12 @@ private class DaemonServer(
     }
 }
 
-/** Output channel back to AgentService. */
+/** Output channel back to ControlService. */
 private class DaemonConnection(private val output: DataOutputStream) {
 
     fun screenFrame(frame: ScreenFrame) = send(OUT_SCREEN, Frames.screen(frame))
+
+    fun videoFrame(frame: VideoFrame) = send(OUT_VIDEO, Frames.video(frame))
 
     fun event(data: JSONObject) = send(OUT_EVENT, data.toString().toByteArray(Charsets.UTF_8))
 
@@ -226,12 +311,13 @@ private class DaemonConnection(private val output: DataOutputStream) {
         const val OUT_LOG = 3
         const val OUT_RESULT = 4
         const val OUT_AUDIO = 5
+        const val OUT_VIDEO = 6
     }
 }
 
 /**
- * Capture engine. Prefers a privileged secure virtual display (ImageReader +
- * reflection into DisplayManagerGlobal) and degrades to root `screencap` when a
+ * Capture engine. Prefers a privileged secure virtual display rendered into a
+ * MediaCodec H.264 input surface and degrades to root `screencap` (JPEG) when a
  * ROM removes the hidden APIs. Both paths keep the physical panel controllable
  * and never require MediaProjection consent.
  */
@@ -243,11 +329,12 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     private val running = AtomicBoolean(false)
     private var thread: Thread? = null
-    private var imageReader: ImageReader? = null
-    private var virtualDisplay: VirtualDisplay? = null
-    private var handlerThread: HandlerThread? = null
+    private var encoder: H264Encoder? = null
+    private var displayHandle: DaemonDisplay.DisplayHandle? = null
     private var quality = 55
     private var maxFps = 12
+    @Volatile
+    private var keyFrameRequested = false
     private var screenWidth = 1080
     private var screenHeight = 2400
     private var captureWidth = 900
@@ -255,7 +342,6 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private var lastFrameAt = 0L
     private var lastWidth = 0
     private var lastHeight = 0
-    private var displayOn = true
 
     private val input = DaemonInput()
     private val display = DaemonDisplay()
@@ -268,18 +354,56 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         readScreenSize()
         scaleCaptureSize()
 
-        val virtual = openSecureVirtualDisplay()
-        if (virtual != null) {
-            virtualDisplay = virtual
-            captureMode = "root-virtual-display"
-            connection.log("Root secure virtual display ready (${captureWidth}x$captureHeight)")
-        } else {
+        val h264 = runCatching {
+            H264Encoder(captureWidth, captureHeight, this.maxFps) { data, keyFrame, config ->
+                connection.videoFrame(
+                    VideoFrame(
+                        deviceWidth = screenWidth,
+                        deviceHeight = screenHeight,
+                        width = captureWidth,
+                        height = captureHeight,
+                        keyframe = keyFrame,
+                        config = config,
+                        data = data
+                    )
+                )
+                if (!config && (lastWidth != screenWidth || lastHeight != screenHeight)) {
+                    lastWidth = screenWidth
+                    lastHeight = screenHeight
+                    connection.event(
+                        JSONObject()
+                            .put("event", "resize")
+                            .put("width", screenWidth)
+                            .put("height", screenHeight)
+                    )
+                }
+            }
+        }.onFailure {
+            connection.log("MediaCodec H.264 encoder unavailable: ${it.stackTraceToString()}")
+        }.getOrNull()
+
+        var created = false
+        if (h264 != null) {
+            val handle = openSecureVirtualDisplay(h264.inputSurface)
+            if (handle != null) {
+                encoder = h264
+                displayHandle = handle
+                h264.startDraining()
+                created = true
+                captureMode = "root-virtual-display"
+                connection.log("Root H.264 virtual display ready (${captureWidth}x$captureHeight)")
+            } else {
+                h264.release()
+            }
+        }
+
+        if (!created) {
             captureMode = "root-screencap"
             connection.log("Falling back to root screencap pipeline")
         }
 
         running.set(true)
-        thread = Thread({ captureLoop(virtual != null) }, "veradesk-root-capture").apply {
+        thread = Thread({ captureLoop(created) }, "veradesk-root-capture").apply {
             isDaemon = true
             start()
         }
@@ -305,21 +429,15 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         val scale = if (longEdge > CAPTURE_LONG_EDGE) CAPTURE_LONG_EDGE.toFloat() / longEdge else 1f
         captureWidth = (screenWidth * scale).toInt().coerceAtLeast(2)
         captureHeight = (screenHeight * scale).toInt().coerceAtLeast(2)
-        // ImageReader requires even dimensions for many codecs.
+        // MediaCodec requires even dimensions for many codecs.
         if (captureWidth % 2 != 0) captureWidth--
         if (captureHeight % 2 != 0) captureHeight--
     }
 
-    private fun openSecureVirtualDisplay(): VirtualDisplay? {
+    private fun openSecureVirtualDisplay(surface: Surface): DaemonDisplay.DisplayHandle? {
         return runCatching {
-            val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
-            imageReader = reader
-            val thread = HandlerThread("veradesk-daemon-capture").also { it.start() }
-            handlerThread = thread
-            val handler = Handler(thread.looper)
-            reader.setOnImageAvailableListener({ available -> onImageAvailable(available) }, handler)
-            val created = DaemonDisplay.createSecureVirtualDisplay(
-                reader.surface,
+            DaemonDisplay.createCaptureDisplay(
+                surface,
                 "veradesk",
                 captureWidth,
                 captureHeight,
@@ -327,56 +445,14 @@ private class DaemonCapture(private val connection: DaemonConnection) {
                 screenHeight,
                 display.density()
             )
-            if (created == null) {
-                runCatching { reader.close() }
-                imageReader = null
-                thread.quitSafely()
-                handlerThread = null
-            }
-            created
-        }.getOrNull()
+        }.onFailure { connection.log("Virtual display setup failed: ${it.stackTraceToString()}") }
+            .getOrNull()
     }
 
-    private fun onImageAvailable(reader: ImageReader) {
-        val image = runCatching { reader.acquireLatestImage() }.getOrNull() ?: return
-        try {
-            if (!running.get()) return
-            val now = SystemClock.elapsedRealtime()
-            val interval = 1000L / maxFps
-            if (now - lastFrameAt < interval) return
-            lastFrameAt = now
-            val bitmap = imageToBitmap(image) ?: return
-            emitBitmap(bitmap)
-        } catch (error: Exception) {
-            connection.log("Image capture failed: ${error.message}")
-        } finally {
-            runCatching { image.close() }
-        }
-    }
-
-    private fun imageToBitmap(image: Image): Bitmap? {
-        val plane = image.planes.firstOrNull() ?: return null
-        val rowStride = plane.rowStride
-        val pixelStride = plane.pixelStride
-        val rowPadding = rowStride - pixelStride * captureWidth
-        val paddedWidth = captureWidth + rowPadding / pixelStride
-        val buffer = plane.buffer
-        buffer.rewind()
-        val padded = Bitmap.createBitmap(paddedWidth, captureHeight, Bitmap.Config.ARGB_8888)
-        padded.copyPixelsFromBuffer(buffer)
-        val cropped = if (paddedWidth != captureWidth) {
-            Bitmap.createBitmap(padded, 0, 0, captureWidth, captureHeight)
-        } else {
-            padded
-        }
-        if (cropped !== padded) padded.recycle()
-        return cropped
-    }
-
-    private fun captureLoop(useReader: Boolean) {
-        if (useReader) {
-            // Frames arrive through the ImageReader callback; this loop only
-            // keeps the thread alive and restarts the reader after errors.
+    private fun captureLoop(useEncoder: Boolean) {
+        if (useEncoder) {
+            // Frames arrive from the MediaCodec drain thread; this loop only
+            // keeps the capture thread alive while the display is running.
             while (running.get()) {
                 SystemClock.sleep(250)
             }
@@ -450,11 +526,33 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         }
     }
 
+    /**
+     * Requests a decodable key frame. When the encoder is live the cached
+     * SPS/PPS config buffer is re-sent first, then PARAMETER_KEY_REQUEST_SYNC_FRAME
+     * forces an IDR on the next encoded frame.
+     */
     fun requestKeyFrame() {
         lastFrameAt = 0L
-        if (captureMode == "root-screencap") {
-            // Force an immediate screencap frame by resetting the throttle.
-            connection.log("Key frame requested")
+        keyFrameRequested = true
+        val active = encoder
+        if (active != null) {
+            active.lastConfig?.let { config ->
+                connection.videoFrame(
+                    VideoFrame(
+                        deviceWidth = screenWidth,
+                        deviceHeight = screenHeight,
+                        width = captureWidth,
+                        height = captureHeight,
+                        keyframe = false,
+                        config = true,
+                        data = config
+                    )
+                )
+            }
+            active.requestSyncFrame()
+            connection.log("Key frame requested (SPS/PPS + sync frame)")
+        } else {
+            connection.log("Key frame requested (screencap)")
         }
     }
 
@@ -466,7 +564,6 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     fun setDisplayPower(on: Boolean): Boolean {
         val ok = display.setPower(on)
-        displayOn = on
         connection.event(JSONObject().put("event", "display_power").put("on", on).put("ok", ok))
         return ok
     }
@@ -515,19 +612,154 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         runCatching { audio.stop() }
         thread?.interrupt()
         thread = null
+        runCatching { displayHandle?.release() }
+        displayHandle = null
+        runCatching { encoder?.release() }
+        encoder = null
         runCatching { display.setPower(true) }
-        runCatching { virtualDisplay?.release() }
-        virtualDisplay = null
-        runCatching { imageReader?.close() }
-        imageReader = null
-        handlerThread?.quitSafely()
-        handlerThread = null
         captureMode = "idle"
         connection.log("Capture daemon stopped; physical display restored")
     }
 
     companion object {
         private const val CAPTURE_LONG_EDGE = 900
+    }
+}
+
+/**
+ * MediaCodec `video/avc` encoder fed by the virtual display's input surface.
+ * The first output buffer carries BUFFER_FLAG_CODEC_CONFIG (SPS/PPS); it is
+ * cached so it can be re-sent to any host that connects later.
+ */
+private class H264Encoder(
+    private val width: Int,
+    private val height: Int,
+    frameRate: Int,
+    private val onChunk: (data: ByteArray, keyFrame: Boolean, config: Boolean) -> Unit
+) {
+
+    val inputSurface: Surface
+    private val codec: MediaCodec
+    private val running = AtomicBoolean(false)
+    private var drainThread: Thread? = null
+
+    @Volatile
+    var lastConfig: ByteArray? = null
+        private set
+
+    init {
+        codec = MediaCodec.createEncoderByType(MIME_TYPE)
+        val bitRate = (width.toDouble() * height * frameRate * BIT_RATE_FACTOR)
+            .coerceAtLeast(1_000_000.0)
+            .toInt()
+        val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
+            setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
+            setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+            setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
+            setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
+        }
+        codec.configure(format, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE)
+        inputSurface = codec.createInputSurface()
+        codec.start()
+        RootCaptureDaemon.log("MediaCodec encoder started ${width}x$height @${frameRate}fps ${bitRate / 1000}kbps")
+    }
+
+    fun startDraining() {
+        if (drainThread != null) return
+        running.set(true)
+        val thread = Thread({ drainLoop() }, "veradesk-h264-drain").apply {
+            isDaemon = true
+            start()
+        }
+        drainThread = thread
+    }
+
+    private fun drainLoop() {
+        val info = MediaCodec.BufferInfo()
+        while (running.get()) {
+            val index = try {
+                codec.dequeueOutputBuffer(info, 10_000)
+            } catch (error: Exception) {
+                RootCaptureDaemon.log("Encoder output failed: ${error.message}")
+                break
+            }
+            when {
+                index >= 0 -> {
+                    try {
+                        if (info.size > 0) {
+                            val buffer = codec.getOutputBuffer(index)
+                            if (buffer != null) {
+                                buffer.position(info.offset)
+                                buffer.limit(info.offset + info.size)
+                                val data = ByteArray(info.size)
+                                buffer.get(data)
+                                val config = info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG != 0
+                                val keyFrame = info.flags and MediaCodec.BUFFER_FLAG_KEY_FRAME != 0
+                                if (config) {
+                                    lastConfig = data
+                                    RootCaptureDaemon.log("Encoder emitted SPS/PPS (${data.size} bytes)")
+                                }
+                                runCatching { onChunk(data, keyFrame, config) }
+                            }
+                        }
+                        codec.releaseOutputBuffer(index, false)
+                    } catch (error: Exception) {
+                        RootCaptureDaemon.log("Encoder buffer error: ${error.message}")
+                    }
+                    if (info.flags and MediaCodec.BUFFER_FLAG_END_OF_STREAM != 0) break
+                }
+                index == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED -> {
+                    val outputFormat = codec.outputFormat
+                    RootCaptureDaemon.log("Encoder output format: $outputFormat")
+                    // Some devices deliver SPS/PPS only through the output
+                    // format change instead of a BUFFER_FLAG_CODEC_CONFIG buffer.
+                    val config = extractCodecConfig(outputFormat)
+                    if (config != null) {
+                        lastConfig = config
+                        runCatching { onChunk(config, false, true) }
+                    }
+                }
+                index == MediaCodec.INFO_TRY_AGAIN_LATER -> Unit
+            }
+        }
+    }
+
+    fun requestSyncFrame() {
+        runCatching {
+            val params = Bundle().apply {
+                putInt(MediaCodec.PARAMETER_KEY_REQUEST_SYNC_FRAME, 0)
+            }
+            codec.setParameters(params)
+        }.onFailure { RootCaptureDaemon.log("Sync frame request failed: ${it.message}") }
+    }
+
+    private fun extractCodecConfig(format: MediaFormat): ByteArray? {
+        val csd0 = runCatching { format.getByteBuffer("csd-0") }.getOrNull()
+        val csd1 = runCatching { format.getByteBuffer("csd-1") }.getOrNull()
+        if (csd0 == null && csd1 == null) return null
+        val output = java.io.ByteArrayOutputStream()
+        for (buffer in listOfNotNull(csd0, csd1)) {
+            val copy = buffer.duplicate()
+            val bytes = ByteArray(copy.remaining())
+            copy.get(bytes)
+            output.write(bytes)
+        }
+        return output.toByteArray()
+    }
+
+    fun release() {
+        running.set(false)
+        runCatching { drainThread?.join(800) }
+        drainThread = null
+        runCatching { codec.stop() }
+        runCatching { codec.release() }
+        runCatching { inputSurface.release() }
+    }
+
+    private companion object {
+        const val MIME_TYPE = "video/avc"
+        const val BIT_RATE_FACTOR = 2.0
     }
 }
 
@@ -613,6 +845,10 @@ private class DaemonInput {
 
 /** Reflection bridge for secure virtual displays and physical panel power. */
 private class DaemonDisplay {
+
+    class DisplayHandle(private val onRelease: () -> Unit) {
+        fun release() = runCatching { onRelease() }
+    }
 
     fun screenSize(): Pair<Int, Int> {
         val fromWm = runCatching {
@@ -711,122 +947,246 @@ private class DaemonDisplay {
         private const val FLAG_PUBLIC = 1 shl 0
 
         /**
-         * Attempts the hidden DisplayManagerGlobal.createVirtualDisplay variants.
-         * The flags request a secure auto-mirroring display so lock-screen and
-         * protected content are not replaced with black frames.
+         * Tries each capture tier in order, logging the exact failure for every
+         * tier so a ROM incompatibility is never silent:
+         *
+         *  a) Android 14+ static `DisplayManager.createVirtualDisplay(...)`.
+         *  b) Android 10-13 `SurfaceControl.createDisplay` + display transaction.
+         *  c) If UID 0 hits a `SecurityException`, emit the UID 2000 marker so the
+         *     client can relaunch the daemon under the shell UID.
          */
-        fun createSecureVirtualDisplay(
-            surface: android.view.Surface,
+        fun createCaptureDisplay(
+            surface: Surface,
             name: String,
             width: Int,
             height: Int,
             deviceWidth: Int,
             deviceHeight: Int,
             density: Int
-        ): VirtualDisplay? {
-            val flags = FLAG_SECURE or FLAG_AUTO_MIRROR or FLAG_PUBLIC
-            val global = runCatching {
-                val clazz = Class.forName("android.hardware.display.DisplayManagerGlobal")
-                clazz.getMethod("getInstance").invoke(null)
-            }.getOrNull() ?: return null
-            val clazz = global.javaClass
-            val candidates = listOf<Array<Any?>>(
-                // API 29-33: (projection, packageName, name, w, h, dpi, surface, flags, uniqueId, callback, handler)
-                arrayOf(null, "dev.veradesk.controlled", name, width, height, density, surface, flags, "veradesk", null, null),
-                // API 30+: (displayId, appToken, packageName, name, w, h, dpi, surface, flags, uniqueId, callback, handler)
-                arrayOf(0, null, "dev.veradesk.controlled", name, width, height, density, surface, flags, "veradesk", null, null),
-                // API 34: (projection, packageName, name, w, h, dpi, surface, flags, uniqueId, callback, handler)
-                arrayOf(null, "dev.veradesk.controlled", name, width, height, density, surface, flags, "veradesk", null, null)
-            )
-            for (args in candidates) {
-                val result = runCatching {
-                    val method = clazz.methods.firstOrNull { candidate ->
-                        candidate.name == "createVirtualDisplay" &&
-                            candidate.parameterTypes.size == args.size
-                    } ?: return@runCatching null
-                    method.isAccessible = true
-                    val converted = coerceArguments(method.parameterTypes, args)
-                    val value = method.invoke(global, *converted)
-                    (value as? VirtualDisplay)
-                }.getOrNull()
-                if (result != null) {
-                    applyProjection(result, surface, width, height, deviceWidth, deviceHeight)
-                    RootCaptureDaemon.log("Created secure virtual display via ${args.size}-arg variant")
-                    return result
+        ): DisplayHandle? {
+            if (Build.VERSION.SDK_INT >= 34) {
+                try {
+                    val handle = createStaticDisplay(surface, name, width, height, density)
+                    if (handle != null) {
+                        RootCaptureDaemon.log("Tier 1 (static DisplayManager) succeeded")
+                        return handle
+                    }
+                    RootCaptureDaemon.log("Tier 1 (static DisplayManager) returned no display")
+                } catch (error: Throwable) {
+                    RootCaptureDaemon.log("Tier 1 (static DisplayManager) failed: ${describe(error)}")
+                    noteSecurityFailure(error)
                 }
+            } else {
+                RootCaptureDaemon.log("Tier 1 skipped on SDK ${Build.VERSION.SDK_INT}")
             }
-            RootCaptureDaemon.log("No compatible createVirtualDisplay variant")
+
+            try {
+                val handle = createSurfaceControlDisplay(
+                    surface,
+                    name,
+                    width,
+                    height,
+                    deviceWidth,
+                    deviceHeight
+                )
+                if (handle != null) {
+                    RootCaptureDaemon.log("Tier 2 (SurfaceControl) succeeded")
+                    return handle
+                }
+                RootCaptureDaemon.log("Tier 2 (SurfaceControl) returned no display")
+            } catch (error: Throwable) {
+                RootCaptureDaemon.log("Tier 2 (SurfaceControl) failed: ${describe(error)}")
+                noteSecurityFailure(error)
+            }
             return null
         }
 
-        private fun coerceArguments(types: Array<Class<*>>, args: Array<Any?>): Array<Any?> {
-            return Array(types.size) { index ->
-                val type = types[index]
-                val value = args.getOrNull(index)
-                when {
-                    value == null -> if (type.isPrimitive) defaultValue(type) else null
-                    type.isInstance(value) || boxed(type).isInstance(value) -> value
-                    type == Int::class.javaPrimitiveType && value is Number -> value.toInt()
-                    type == Long::class.javaPrimitiveType && value is Number -> value.toLong()
-                    else -> value
-                }
+        /** Tier (a): Android 14+ public/static helper. */
+        private fun createStaticDisplay(
+            surface: Surface,
+            name: String,
+            width: Int,
+            height: Int,
+            density: Int
+        ): DisplayHandle? {
+            val displayManager = Class.forName("android.hardware.display.DisplayManager")
+            val method = runCatching {
+                displayManager.getMethod(
+                    "createVirtualDisplay",
+                    String::class.java,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Int::class.javaPrimitiveType,
+                    Surface::class.java
+                )
+            }.getOrElse {
+                displayManager.declaredMethods.firstOrNull { candidate ->
+                    candidate.name == "createVirtualDisplay" &&
+                        candidate.parameterTypes.size == 5 &&
+                        candidate.parameterTypes[0] == String::class.java &&
+                        candidate.parameterTypes[4] == Surface::class.java
+                } ?: throw it
+            }
+            method.isAccessible = true
+            val display = method.invoke(null, name, width, height, density, surface) ?: return null
+            return DisplayHandle {
+                runCatching { display.javaClass.getMethod("release").invoke(display) }
+                val displayId = runCatching {
+                    display.javaClass.getMethod("getDisplay").invoke(display)?.let { value ->
+                        runCatching { value.javaClass.getMethod("getDisplayId").invoke(value) as Int }
+                            .getOrNull()
+                    }
+                }.getOrNull()
+                if (displayId != null) releaseDisplayId(displayId)
             }
         }
 
-        private fun boxed(type: Class<*>): Class<*> = when (type) {
-            Int::class.javaPrimitiveType -> Integer::class.java
-            Long::class.javaPrimitiveType -> java.lang.Long::class.java
-            Boolean::class.javaPrimitiveType -> java.lang.Boolean::class.java
-            else -> type
-        }
-
-        private fun defaultValue(type: Class<*>): Any? = when (type) {
-            Int::class.javaPrimitiveType -> 0
-            Long::class.javaPrimitiveType -> 0L
-            Boolean::class.javaPrimitiveType -> false
-            Float::class.javaPrimitiveType -> 0f
-            Double::class.javaPrimitiveType -> 0.0
-            else -> null
-        }
-
-        /**
-         * Content may be captured at a different resolution than the physical
-         * panel. Use the SurfaceControl transaction to map the full display.
-         */
-        private fun applyProjection(
-            display: VirtualDisplay,
-            surface: android.view.Surface,
+        /** Tier (b): Android 10-13 SurfaceControl display + transaction. */
+        private fun createSurfaceControlDisplay(
+            surface: Surface,
+            name: String,
             width: Int,
             height: Int,
             deviceWidth: Int,
             deviceHeight: Int
-        ) {
+        ): DisplayHandle? {
+            val sc = Class.forName("android.view.SurfaceControl")
+            val display = sc.getMethod(
+                "createDisplay",
+                String::class.java,
+                Boolean::class.javaPrimitiveType
+            ).invoke(null, name, true) ?: return null
+            // API 29 transactions take the display's IBinder handle, while some
+            // OEM builds accept the SurfaceControl itself. Try both.
+            val handle = runCatching {
+                display.javaClass.getMethod("getHandle").invoke(display)
+            }.getOrNull()
+            val transaction = runCatching {
+                sc.getMethod("openTransaction").invoke(null)
+            }.getOrNull()
+
+            var applied = false
+            try {
+                val surfaceOk = invokeDisplayTransaction(
+                    sc, transaction, "setDisplaySurface", display, handle, listOf(surface)
+                )
+                if (!surfaceOk) throw IllegalStateException("setDisplaySurface unavailable")
+                invokeDisplayTransaction(
+                    sc, transaction, "setDisplayLayerStack", display, handle, listOf(0)
+                )
+                invokeDisplayTransaction(
+                    sc, transaction, "setDisplayProjection", display, handle,
+                    listOf(0, Rect(0, 0, width, height), Rect(0, 0, deviceWidth, deviceHeight))
+                )
+
+                if (transaction != null) {
+                    runCatching {
+                        transaction.javaClass.getMethod("apply").invoke(transaction)
+                    }.onFailure {
+                        runCatching {
+                            sc.getMethod("closeTransaction", transaction.javaClass)
+                                .invoke(null, transaction)
+                        }
+                    }
+                }
+                applied = true
+            } catch (error: Throwable) {
+                RootCaptureDaemon.log("SurfaceControl transaction failed: ${describe(error)}")
+                runCatching { destroySurfaceControlDisplay(sc, display) }
+                throw error
+            }
+
+            if (!applied) return null
+            return DisplayHandle { runCatching { destroySurfaceControlDisplay(sc, display) } }
+        }
+
+        /**
+         * Invokes a hidden display transaction method on either the
+         * `SurfaceControl.Transaction` instance or the static `SurfaceControl`
+         * class, adapting the first argument to the expected token type.
+         */
+        private fun invokeDisplayTransaction(
+            sc: Class<*>,
+            transaction: Any?,
+            methodName: String,
+            display: Any,
+            handle: Any?,
+            extra: List<Any?>
+        ): Boolean {
+            val parameterCount = extra.size + 1
+            val candidates = ArrayList<java.lang.reflect.Method>()
+            if (transaction != null) {
+                candidates += transaction.javaClass.methods.filter {
+                    it.name == methodName && it.parameterTypes.size == parameterCount
+                }
+            }
+            candidates += sc.methods.filter {
+                it.name == methodName && it.parameterTypes.size == parameterCount
+            }
+            for (method in candidates) {
+                val firstType = method.parameterTypes[0]
+                val token = when {
+                    firstType.isInstance(display) -> display
+                    handle != null && firstType.isInstance(handle) -> handle
+                    else -> continue
+                }
+                val args = arrayOfNulls<Any?>(parameterCount)
+                args[0] = token
+                for (index in extra.indices) args[index + 1] = extra[index]
+                val isStatic = java.lang.reflect.Modifier.isStatic(method.modifiers)
+                val receiver = if (isStatic) null else transaction
+                val ok = runCatching {
+                    method.isAccessible = true
+                    method.invoke(receiver, *args)
+                }.isSuccess
+                if (ok) return true
+            }
+            return false
+        }
+
+        private fun destroySurfaceControlDisplay(sc: Class<*>, display: Any) {
+            runCatching { sc.getMethod("destroyDisplay", display.javaClass).invoke(null, display) }
+        }
+
+        private fun releaseDisplayId(displayId: Int) {
             runCatching {
-                val surfaceControlClass = Class.forName("android.view.SurfaceControl")
-                val token = display.javaClass.getMethod("getSurfaceControl").invoke(display)
-                    ?: return@runCatching
-                val openTransaction = surfaceControlClass.getMethod("openTransaction").invoke(null)
-                runCatching {
-                    val setDisplaySurface = surfaceControlClass.methods.firstOrNull {
-                        it.name == "setDisplaySurface"
-                    }
-                    setDisplaySurface?.invoke(null, token, surface)
+                val global = Class.forName("android.hardware.display.DisplayManagerGlobal")
+                    .getMethod("getInstance").invoke(null)
+                global.javaClass.getMethod("releaseVirtualDisplay", Int::class.javaPrimitiveType)
+                    .invoke(global, displayId)
+            }
+        }
+
+        /**
+         * SELinux denies `untrusted_app` the display creation call. When the
+         * daemon runs as UID 0 the client can relaunch it as the shell UID
+         * (2000) using a FakeContext that reports `com.android.shell`.
+         */
+        private fun noteSecurityFailure(error: Throwable) {
+            if (Process.myUid() != 0) return
+            var current: Throwable? = error
+            while (current != null) {
+                if (current is SecurityException) {
+                    RootCaptureDaemon.log(RootCaptureDaemon.UID2000_REQUIRED_MARKER)
+                    return
                 }
-                runCatching {
-                    val setDisplayProjection = surfaceControlClass.methods.firstOrNull {
-                        it.name == "setDisplayProjection" && it.parameterTypes.size == 5
-                    }
-                    setDisplayProjection?.invoke(null, token, 0, 0, deviceWidth, deviceHeight)
+                current = current.cause
+            }
+        }
+
+        private fun describe(error: Throwable): String {
+            val cause = error.cause
+            return buildString {
+                append(error.javaClass.simpleName)
+                append(": ")
+                append(error.message)
+                if (cause != null && cause !== error) {
+                    append(" <- ")
+                    append(cause.javaClass.simpleName)
+                    append(": ")
+                    append(cause.message)
                 }
-                runCatching {
-                    val closeTransaction = surfaceControlClass.getMethod("closeTransaction", Any::class.java)
-                    val currentTransaction = runCatching {
-                        val field = surfaceControlClass.getField("currentTransaction")
-                        field.get(null)
-                    }.getOrNull() ?: openTransaction
-                    closeTransaction.invoke(null, currentTransaction)
-                }
-            }.onFailure { RootCaptureDaemon.log("Projection mapping skipped: ${it.message}") }
+            }
         }
     }
 }
@@ -838,7 +1198,7 @@ private class DaemonDisplay {
  */
 private class DaemonAudio(private val onPayload: (ByteArray) -> Unit) {
 
-    private var record: AudioRecord? = null
+    private var record: android.media.AudioRecord? = null
     private var thread: Thread? = null
     @Volatile
     private var running = false
@@ -846,26 +1206,26 @@ private class DaemonAudio(private val onPayload: (ByteArray) -> Unit) {
     fun start(): Boolean {
         if (running) return true
         val sampleRate = 44_100
-        val minBuffer = AudioRecord.getMinBufferSize(
+        val minBuffer = android.media.AudioRecord.getMinBufferSize(
             sampleRate,
-            AudioFormat.CHANNEL_IN_STEREO,
-            AudioFormat.ENCODING_PCM_16BIT
+            android.media.AudioFormat.CHANNEL_IN_STEREO,
+            android.media.AudioFormat.ENCODING_PCM_16BIT
         )
         if (minBuffer <= 0) return false
         val recorder = runCatching {
-            AudioRecord.Builder()
-                .setAudioSource(MediaRecorder.AudioSource.REMOTE_SUBMIX)
+            android.media.AudioRecord.Builder()
+                .setAudioSource(android.media.MediaRecorder.AudioSource.REMOTE_SUBMIX)
                 .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    android.media.AudioFormat.Builder()
+                        .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
                         .setSampleRate(sampleRate)
-                        .setChannelMask(AudioFormat.CHANNEL_IN_STEREO)
+                        .setChannelMask(android.media.AudioFormat.CHANNEL_IN_STEREO)
                         .build()
                 )
                 .setBufferSizeInBytes(maxOf(minBuffer, CHUNK * 4))
                 .build()
         }.getOrNull() ?: return false
-        if (recorder.state != AudioRecord.STATE_INITIALIZED) {
+        if (recorder.state != android.media.AudioRecord.STATE_INITIALIZED) {
             runCatching { recorder.release() }
             return false
         }
@@ -879,7 +1239,7 @@ private class DaemonAudio(private val onPayload: (ByteArray) -> Unit) {
             val buffer = ByteArray(CHUNK)
             while (running) {
                 val read = runCatching {
-                    recorder.read(buffer, 0, buffer.size, AudioRecord.READ_BLOCKING)
+                    recorder.read(buffer, 0, buffer.size, android.media.AudioRecord.READ_BLOCKING)
                 }.getOrDefault(-1)
                 if (read > 0) {
                     onPayload(Frames.audio(AudioFrame(sampleRate, 2, buffer.copyOf(read))))

@@ -178,6 +178,19 @@ class RootManager(private val context: Context) {
             else -> "Root"
         }
 
+    /**
+     * Starts a long-running script through `su -c` and returns its live process
+     * so callers can stream stdout/stderr instead of buffering until exit.
+     */
+    fun startScript(script: String): Process? {
+        val binary = suBinary() ?: return null
+        return runCatching {
+            ProcessBuilder(binary, "-c", script)
+                .redirectErrorStream(true)
+                .start()
+        }.getOrNull()
+    }
+
     /** Runs a single command through `su -c`. */
     fun exec(command: String, timeoutMs: Int = 15_000): ExecResult =
         execScript(command, timeoutMs)

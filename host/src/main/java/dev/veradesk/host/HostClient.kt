@@ -69,6 +69,15 @@ class HostClient(
         Thread(runnable, "veradesk-writer").apply { isDaemon = true }
     }
 
+    private val videoDecoder by lazy {
+        VideoDecoder(
+            onFrame = { bitmap, deviceWidth, deviceHeight ->
+                listener.onScreen(bitmap, deviceWidth, deviceHeight)
+            },
+            onError = { message -> listener.onError(message) }
+        )
+    }
+
     val isConnected: Boolean
         get() = channel?.established == true && running
 
@@ -150,6 +159,7 @@ class HostClient(
                         val bitmap = decode(camera.jpeg) ?: continue
                         listener.onCamera(bitmap, camera.facing)
                     }
+                    WireType.VIDEO -> videoDecoder.onVideo(Frames.unpackVideo(frame.payload))
                     WireType.AUDIO -> listener.onAudio(Frames.unpackAudio(frame.payload))
                     WireType.SYSTEM_AUDIO -> listener.onSystemAudio(Frames.unpackAudio(frame.payload))
                 }
@@ -166,6 +176,7 @@ class HostClient(
             running = false
             channel?.close()
             closeSocket()
+            runCatching { videoDecoder.release() }
             if (wasRunning) listener.onClosed("Session ended")
         }
     }
@@ -263,6 +274,7 @@ class HostClient(
         closeSocket()
         readerThread?.interrupt()
         writer.shutdownNow()
+        runCatching { videoDecoder.release() }
     }
 
     private fun closeSocket() {

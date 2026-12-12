@@ -11,6 +11,7 @@ object WireType {
     const val CAMERA: Byte = 3
     const val AUDIO: Byte = 4
     const val SYSTEM_AUDIO: Byte = 5
+    const val VIDEO: Byte = 6
 }
 
 object Kind {
@@ -100,6 +101,21 @@ data class ScreenFrame(
     val jpeg: ByteArray
 )
 
+/**
+ * Privileged H.264 capture frame produced by the root daemon's MediaCodec
+ * encoder. [config] marks an SPS/PPS codec-config buffer, [keyframe] marks an
+ * IDR access unit. The host feeds these to its own MediaCodec decoder.
+ */
+data class VideoFrame(
+    val deviceWidth: Int,
+    val deviceHeight: Int,
+    val width: Int,
+    val height: Int,
+    val keyframe: Boolean,
+    val config: Boolean,
+    val data: ByteArray
+)
+
 data class CameraFrame(
     val width: Int,
     val height: Int,
@@ -156,6 +172,44 @@ object Frames {
         val jpeg = ByteArray(buffer.remaining())
         buffer.get(jpeg)
         return ScreenFrame(deviceWidth, deviceHeight, imageWidth, imageHeight, jpeg)
+    }
+
+    fun video(frame: VideoFrame): ByteArray {
+        val buffer = ByteBuffer.allocate(20 + frame.data.size).order(ByteOrder.BIG_ENDIAN)
+        buffer.putInt(frame.deviceWidth)
+        buffer.putInt(frame.deviceHeight)
+        buffer.putInt(frame.width)
+        buffer.putInt(frame.height)
+        var flags = 0
+        if (frame.keyframe) flags = flags or 1
+        if (frame.config) flags = flags or 2
+        buffer.putInt(flags)
+        buffer.put(frame.data)
+        val payload = buffer.array()
+        val out = ByteBuffer.allocate(4 + payload.size).order(ByteOrder.BIG_ENDIAN)
+        out.putInt(payload.size)
+        out.put(payload)
+        return out.array()
+    }
+
+    fun unpackVideo(payload: ByteArray): VideoFrame {
+        val buffer = binaryBuffer(payload)
+        val deviceWidth = buffer.int
+        val deviceHeight = buffer.int
+        val width = buffer.int
+        val height = buffer.int
+        val flags = buffer.int
+        val data = ByteArray(buffer.remaining())
+        buffer.get(data)
+        return VideoFrame(
+            deviceWidth = deviceWidth,
+            deviceHeight = deviceHeight,
+            width = width,
+            height = height,
+            keyframe = flags and 1 != 0,
+            config = flags and 2 != 0,
+            data = data
+        )
     }
 
     fun camera(frame: CameraFrame): ByteArray {
