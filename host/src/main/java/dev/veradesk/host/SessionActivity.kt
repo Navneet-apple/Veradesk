@@ -39,10 +39,10 @@ import androidx.core.view.WindowInsetsControllerCompat
 import com.google.android.material.button.MaterialButton
 import com.google.android.material.card.MaterialCardView
 import dev.veradesk.core.AudioFrame
+import dev.veradesk.core.Ev
 import dev.veradesk.core.Identity
 import dev.veradesk.core.PairingStore
 import dev.veradesk.core.PeerInfo
-import dev.veradesk.core.Protocol
 import dev.veradesk.core.Role
 import dev.veradesk.core.SessionLog
 import dev.veradesk.core.WireType
@@ -1341,7 +1341,7 @@ class SessionActivity : AppCompatActivity() {
                 if (rtt >= 0) rttMs = rtt
                 updateStatsOverlay()
             }
-            Protocol.Ev.TERMINAL -> handleTerminalEvent(data)
+            Ev.TERMINAL -> handleTerminalEvent(data)
         }
     }
 
