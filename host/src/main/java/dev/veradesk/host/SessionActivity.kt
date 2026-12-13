@@ -112,6 +112,8 @@ class SessionActivity : AppCompatActivity() {
     private lateinit var btnHudDisplay: MaterialButton
     private lateinit var btnHudStats: MaterialButton
     private lateinit var btnHudTerminal: MaterialButton
+    private lateinit var btnHudMore: MaterialButton
+    private lateinit var hudMorePanel: View
     private lateinit var tvStatsOverlay: TextView
     private lateinit var terminalPanel: View
     private lateinit var tvTerminalOutput: TextView
@@ -226,6 +228,8 @@ class SessionActivity : AppCompatActivity() {
         btnHudDisplay = findViewById(R.id.btnHudDisplay)
         btnHudStats = findViewById(R.id.btnHudStats)
         btnHudTerminal = findViewById(R.id.btnHudTerminal)
+        btnHudMore = findViewById(R.id.btnHudMore)
+        hudMorePanel = findViewById(R.id.hudMorePanel)
         tvStatsOverlay = findViewById(R.id.tvStatsOverlay)
         terminalPanel = findViewById(R.id.terminalPanel)
         tvTerminalOutput = findViewById(R.id.tvTerminalOutput)
@@ -393,6 +397,11 @@ class SessionActivity : AppCompatActivity() {
         btnHudDisplay.setOnClickListener { showDisplaySettings() }
         btnHudStats.setOnClickListener { toggleStats() }
         btnHudTerminal.setOnClickListener { openTerminal() }
+        btnHudMore.setOnClickListener {
+            val show = hudMorePanel.visibility != View.VISIBLE
+            hudMorePanel.visibility = if (show) View.VISIBLE else View.GONE
+            btnHudMore.text = if (show) "Less" else "More"
+        }
         findViewById<MaterialButton>(R.id.btnTerminalClose).setOnClickListener { closeTerminal() }
         findViewById<MaterialButton>(R.id.btnTerminalSend).setOnClickListener { sendTerminalInput() }
         findViewById<MaterialButton>(R.id.btnTerminalEnter).setOnClickListener {
@@ -606,6 +615,7 @@ class SessionActivity : AppCompatActivity() {
         if (textInputBar.visibility == View.VISIBLE) hideTextBar()
         textInputBar.visibility = View.GONE
         cancelEdgeDim()
+        collapseHudMore()
         updateHud()
     }
 
@@ -619,6 +629,7 @@ class SessionActivity : AppCompatActivity() {
         if (textInputBar.visibility == View.VISIBLE) hideTextBar()
         textInputBar.visibility = View.GONE
         hudEdgeTab.visibility = View.VISIBLE
+        collapseHudMore()
         snapEdgeTab(animated = true)
         wakeEdgeTab()
         scheduleEdgeDim()
@@ -634,9 +645,15 @@ class SessionActivity : AppCompatActivity() {
         textInputBar.visibility = View.GONE
         displayedFeature = Feature.NONE
         hudMinimized = false
+        collapseHudMore()
         cancelEdgeDim()
         enterImmersive(false)
         updateToggleLabels()
+    }
+
+    private fun collapseHudMore() {
+        if (::hudMorePanel.isInitialized) hudMorePanel.visibility = View.GONE
+        if (::btnHudMore.isInitialized) btnHudMore.text = "More"
     }
 
     private fun updateHud() {

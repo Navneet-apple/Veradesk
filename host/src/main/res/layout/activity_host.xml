@@ -55,7 +55,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Secure remote support. Pair once, then control your device with an encrypted session."
+            android:text="Connect to a device on your network or through the relay. Sessions are end-to-end encrypted."
             android:textColor="@color/vd_text_secondary"
             android:textSize="13sp" />
 
@@ -84,7 +84,7 @@
                         style="@style/Veradesk.Overline"
                         android:layout_width="wrap_content"
                         android:layout_height="wrap_content"
-                        android:text="SAVED DEVICE" />
+                        android:text="RECENT DEVICE" />
 
                     <TextView
                         android:id="@+id/tvSavedName"
@@ -132,13 +132,13 @@
                     style="@style/Veradesk.Overline"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="QUICK CONNECT" />
+                    android:text="CONNECT" />
 
                 <TextView
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Pair with a trusted device"
+                    android:text="Connect to a device"
                     android:textColor="@color/vd_text_primary"
                     android:textSize="18sp"
                     android:textStyle="bold" />
@@ -147,7 +147,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="4dp"
-                    android:text="Ask the person you are helping to open their dashboard and share the invite. Paste it or scan the QR code."
+                    android:text="Scan the QR code or paste the invite from the controlled device. Or use the address form below."
                     android:textColor="@color/vd_text_secondary"
                     android:textSize="12sp" />
 
@@ -162,7 +162,8 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="Paste invite" />
+                        android:text="Paste invite"
+                        app:icon="@drawable/ic_clipboard" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnScanQr"
@@ -171,7 +172,8 @@
                         android:layout_height="wrap_content"
                         android:layout_marginStart="10dp"
                         android:layout_weight="1"
-                        android:text="Scan QR" />
+                        android:text="Scan QR"
+                        app:icon="@drawable/ic_qr" />
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
@@ -199,7 +201,7 @@
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
-                        android:text="ON THIS WI-FI" />
+                        android:text="NEARBY DEVICES" />
 
                     <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnDiscover"
@@ -244,7 +246,7 @@
                     style="@style/Veradesk.Overline"
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:text="MANUAL CONNECTION" />
+                    android:text="ADVANCED · CONNECT BY ADDRESS" />
 
                 <com.google.android.material.textfield.TextInputLayout
                     style="@style/Widget.Material3.TextInputLayout.OutlinedBox"
@@ -393,7 +395,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="14dp"
-                    android:text="Connect securely" />
+                    android:text="Connect" />
 
                 <com.google.android.material.button.MaterialButton
                     android:id="@+id/btnForget"

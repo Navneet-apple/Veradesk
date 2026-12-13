@@ -665,11 +665,64 @@
                         app:icon="@drawable/ic_audio" />
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHudMic"
+                        android:id="@+id/btnHudTypeText"
                         style="@style/Veradesk.HudButton"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Keys"
+                        app:icon="@drawable/ic_text" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudDisplay"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Display"
+                        app:icon="@drawable/ic_tune" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudTerminal"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Shell"
+                        app:icon="@drawable/ic_terminal" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudMore"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="More"
+                        app:icon="@drawable/ic_more" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:id="@+id/hudMorePanel"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical"
+                    android:visibility="gone">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudMic"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
                         android:layout_weight="1"
                         android:text="Mic"
                         app:icon="@drawable/ic_mic" />
@@ -693,6 +746,16 @@
                         android:layout_weight="1"
                         android:text="Vol +"
                         app:icon="@drawable/ic_volume_up" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudStats"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Stats"
+                        app:icon="@drawable/ic_stats" />
                 </LinearLayout>
 
                 <LinearLayout
@@ -758,15 +821,6 @@
                     android:orientation="horizontal">
 
                     <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHudTypeText"
-                        style="@style/Veradesk.HudButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Type"
-                        app:icon="@drawable/ic_text" />
-
-                    <com.google.android.material.button.MaterialButton
                         android:id="@+id/btnHudClipPush"
                         style="@style/Veradesk.HudButton"
                         android:layout_width="0dp"
@@ -810,42 +864,6 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="6dp"
-                    android:orientation="horizontal">
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHudDisplay"
-                        style="@style/Veradesk.HudButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_weight="1"
-                        android:text="Display"
-                        app:icon="@drawable/ic_tune" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHudStats"
-                        style="@style/Veradesk.HudButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="Stats"
-                        app:icon="@drawable/ic_stats" />
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnHudTerminal"
-                        style="@style/Veradesk.HudButton"
-                        android:layout_width="0dp"
-                        android:layout_height="wrap_content"
-                        android:layout_marginStart="6dp"
-                        android:layout_weight="1"
-                        android:text="Terminal"
-                        app:icon="@drawable/ic_terminal" />
-                </LinearLayout>
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:orientation="horizontal">
 
@@ -867,6 +885,7 @@
                         android:layout_weight="1"
                         android:text="Stop stream"
                         app:icon="@drawable/ic_close" />
+                </LinearLayout>
                 </LinearLayout>
             </LinearLayout>
         </com.google.android.material.card.MaterialCardView>
