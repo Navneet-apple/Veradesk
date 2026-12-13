@@ -42,11 +42,16 @@ class ScreenStreamer(
     var streaming: Boolean = false
         private set
 
+    @Volatile
     private var quality = 55
+    @Volatile
     private var maxFps = 24
+    @Volatile
+    private var scalePercent = 100
     private var lastFrameAt = 0L
     private var realWidth = 0
     private var realHeight = 0
+    private var densityDpi = 0
     private var captureWidth = 0
     private var captureHeight = 0
     private var stopping = false
@@ -63,10 +68,14 @@ class ScreenStreamer(
         }
     }
 
-    fun start(created: MediaProjection, quality: Int, maxFps: Int): Boolean {
+    fun start(
+        created: MediaProjection,
+        quality: Int,
+        maxFps: Int,
+        scalePercent: Int = 100
+    ): Boolean {
         if (projection != null) {
-            this.quality = quality
-            this.maxFps = maxFps.coerceIn(1, 30)
+            configure(quality, maxFps, scalePercent)
             streaming = true
             return true
         }
@@ -76,14 +85,12 @@ class ScreenStreamer(
         windowManager.defaultDisplay.getRealMetrics(metrics)
         realWidth = metrics.widthPixels
         realHeight = metrics.heightPixels
+        densityDpi = metrics.densityDpi
 
-        val longEdge = max(realWidth, realHeight)
-        val scale = if (longEdge > CAPTURE_LONG_EDGE) CAPTURE_LONG_EDGE.toFloat() / longEdge else 1f
-        captureWidth = (realWidth * scale).roundToInt().coerceAtLeast(2)
-        captureHeight = (realHeight * scale).roundToInt().coerceAtLeast(2)
-
-        this.quality = quality.coerceIn(20, 90)
+        this.quality = quality.coerceIn(20, 95)
         this.maxFps = maxFps.coerceIn(1, 30)
+        this.scalePercent = scalePercent.coerceIn(25, 100)
+        computeCaptureSize()
         projection = created
         stopping = false
 
@@ -93,24 +100,7 @@ class ScreenStreamer(
         handler = callbackHandler
 
         created.registerCallback(projectionCallback, callbackHandler)
-        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
-        imageReader = reader
-        reader.setOnImageAvailableListener({ available -> handleImage(available) }, callbackHandler)
-
-        virtualDisplay = runCatching {
-            created.createVirtualDisplay(
-                "Veradesk",
-                captureWidth,
-                captureHeight,
-                metrics.densityDpi,
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
-                reader.surface,
-                null,
-                callbackHandler
-            )
-        }.getOrNull()
-
-        if (virtualDisplay == null) {
+        if (!createDisplay(created, callbackHandler)) {
             releaseResources(stopProjection = true)
             onError("Unable to create the screen capture display")
             return false
@@ -119,9 +109,73 @@ class ScreenStreamer(
         SessionLog.log(
             "screen",
             "Streaming ${captureWidth}x$captureHeight @${maxFps}fps q$quality " +
-                "(screen ${realWidth}x$realHeight)"
+                "scale ${this.scalePercent}% (screen ${realWidth}x$realHeight)"
         )
         return true
+    }
+
+    /**
+     * Applies live quality/FPS changes without touching the consent token.
+     * A scale change recreates only the virtual display and image reader.
+     */
+    fun configure(quality: Int, maxFps: Int, scalePercent: Int) {
+        this.quality = quality.coerceIn(20, 95)
+        this.maxFps = maxFps.coerceIn(1, 30)
+        val nextScale = scalePercent.coerceIn(25, 100)
+        if (projection == null || nextScale == this.scalePercent) {
+            this.scalePercent = nextScale
+            return
+        }
+        this.scalePercent = nextScale
+        val current = projection ?: return
+        val callbackHandler = handler ?: return
+        computeCaptureSize()
+        releaseDisplayOnly()
+        if (!createDisplay(current, callbackHandler)) {
+            streaming = false
+            onError("Unable to apply the new capture scale")
+            return
+        }
+        SessionLog.log(
+            "screen",
+            "Capture reconfigured to ${captureWidth}x$captureHeight @${this.maxFps}fps q${this.quality}" +
+                " scale ${this.scalePercent}%"
+        )
+    }
+
+    private fun computeCaptureSize() {
+        val longEdge = max(realWidth, realHeight)
+        val target = CAPTURE_LONG_EDGE * (scalePercent / 100f)
+        val scale = if (longEdge > target) target / longEdge else 1f
+        captureWidth = (realWidth * scale).roundToInt().coerceAtLeast(2)
+        captureHeight = (realHeight * scale).roundToInt().coerceAtLeast(2)
+    }
+
+    private fun createDisplay(created: MediaProjection, callbackHandler: Handler): Boolean {
+        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
+        imageReader = reader
+        reader.setOnImageAvailableListener({ available -> handleImage(available) }, callbackHandler)
+        virtualDisplay = runCatching {
+            created.createVirtualDisplay(
+                "Veradesk",
+                captureWidth,
+                captureHeight,
+                densityDpi,
+                DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                reader.surface,
+                null,
+                callbackHandler
+            )
+        }.getOrNull()
+        return virtualDisplay != null
+    }
+
+    private fun releaseDisplayOnly() {
+        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
+        runCatching { virtualDisplay?.release() }
+        runCatching { imageReader?.close() }
+        virtualDisplay = null
+        imageReader = null
     }
 
     fun setStreaming(enabled: Boolean) {
@@ -175,11 +229,7 @@ class ScreenStreamer(
 
     private fun releaseResources(stopProjection: Boolean) {
         streaming = false
-        runCatching { imageReader?.setOnImageAvailableListener(null, null) }
-        runCatching { virtualDisplay?.release() }
-        runCatching { imageReader?.close() }
-        virtualDisplay = null
-        imageReader = null
+        releaseDisplayOnly()
         val current = projection
         projection = null
         if (current != null) {

@@ -47,6 +47,20 @@ class ControlledPrefs(context: Context) {
         get() = prefs.getBoolean("auto_start_boot", true)
         set(value) = prefs.edit().putBoolean("auto_start_boot", value).apply()
 
+    /** Remote terminal access is opt-in and disabled by default. */
+    var terminalEnabled: Boolean
+        get() = prefs.getBoolean("terminal_enabled", false)
+        set(value) = prefs.edit().putBoolean("terminal_enabled", value).apply()
+
+    /**
+     * When enabled, the terminal runs through `su`. Kept separate from
+     * [terminalEnabled] so an app-user shell and a root shell require two
+     * explicit choices.
+     */
+    var terminalUseRoot: Boolean
+        get() = prefs.getBoolean("terminal_use_root", false)
+        set(value) = prefs.edit().putBoolean("terminal_use_root", value).apply()
+
     companion object {
         const val SERVER_PORT = 45871
         const val DEFAULT_RELAY_PORT = 45870

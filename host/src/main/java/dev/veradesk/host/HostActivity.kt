@@ -246,7 +246,7 @@ class HostActivity : AppCompatActivity() {
     }
 
     private fun applyInvite(invite: PairingInviteData) {
-        if (invite.host.isNotEmpty()) etHost.setText(invite.host)
+        etHost.setText(invite.host)
         etPort.setText(invite.port.toString())
         etCode.setText(invite.code)
         cbRelay.isChecked = invite.relay
@@ -270,6 +270,13 @@ class HostActivity : AppCompatActivity() {
     }
 
     private fun connect() {
+        val typedInvite = PairingInvite.decode(etHost.text.toString().trim())
+            ?: PairingInvite.decode(etCode.text.toString().trim())
+        if (typedInvite != null) {
+            tvStatus.text = "Invite detected. Connecting…"
+            applyInvite(typedInvite)
+            return
+        }
         val host = etHost.text.toString().trim()
         val port = etPort.text.toString().trim().toIntOrNull()
         val code = etCode.text.toString().filterNot { it.isWhitespace() }.uppercase()

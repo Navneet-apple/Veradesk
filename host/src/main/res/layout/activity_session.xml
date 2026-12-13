@@ -810,6 +810,42 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal">
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudDisplay"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="Display"
+                        app:icon="@drawable/ic_tune" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudStats"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Stats"
+                        app:icon="@drawable/ic_stats" />
+
+                    <com.google.android.material.button.MaterialButton
+                        android:id="@+id/btnHudTerminal"
+                        style="@style/Veradesk.HudButton"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="Terminal"
+                        app:icon="@drawable/ic_terminal" />
+                </LinearLayout>
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="10dp"
                     android:orientation="horizontal">
 
@@ -947,6 +983,215 @@
                 android:layout_margin="4dp"
                 android:text="Off"
                 app:icon="@drawable/ic_close" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvStatsOverlay"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|end"
+            android:layout_marginTop="12dp"
+            android:layout_marginEnd="12dp"
+            android:background="@drawable/bg_hud_input"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:padding="10dp"
+            android:text="FPS   --\nDATA  --\nRTT   --"
+            android:textColor="@color/vd_text_primary"
+            android:textSize="11sp"
+            android:visibility="gone" />
+
+        <LinearLayout
+            android:id="@+id/terminalPanel"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#F50A0E14"
+            android:clickable="true"
+            android:focusable="true"
+            android:orientation="vertical"
+            android:padding="12dp"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="Remote terminal"
+                    android:textColor="@color/vd_text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvTerminalMode"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_chip"
+                    android:paddingHorizontal="8dp"
+                    android:paddingVertical="3dp"
+                    android:text="Consent required"
+                    android:textColor="@color/vd_text_secondary"
+                    android:textSize="10sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalClose"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="38dp"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="8dp"
+                    android:contentDescription="Close terminal"
+                    app:icon="@drawable/ic_close"
+                    app:iconGravity="textStart"
+                    app:iconPadding="0dp" />
+            </LinearLayout>
+
+            <ScrollView
+                android:id="@+id/terminalScroll"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_marginTop="8dp"
+                android:layout_weight="1"
+                android:background="#CC000000"
+                android:padding="8dp">
+
+                <TextView
+                    android:id="@+id/tvTerminalOutput"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:textColor="#E6EDF3"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+            </ScrollView>
+
+            <HorizontalScrollView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:scrollbars="none">
+
+                <LinearLayout
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal">
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalEsc"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:minWidth="0dp"
+                    android:text="Esc" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalTab"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="Tab" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalCtrlC"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="^C" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalCtrlD"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="^D" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalUp"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="↑" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalDown"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="↓" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalLeft"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="←" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalRight"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="38dp"
+                    android:layout_marginStart="4dp"
+                    android:minWidth="0dp"
+                    android:text="→" />
+                </LinearLayout>
+            </HorizontalScrollView>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/etTerminalInput"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_hud_input"
+                    android:hint="Type a command"
+                    android:imeOptions="actionSend"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:maxLines="1"
+                    android:padding="10dp"
+                    android:textColor="@color/vd_text_primary"
+                    android:textColorHint="@color/vd_text_secondary" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalEnter"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="Enter" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnTerminalSend"
+                    style="@style/Veradesk.HudButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:text="Send" />
+            </LinearLayout>
         </LinearLayout>
     </FrameLayout>
 </FrameLayout>

@@ -8,7 +8,8 @@ class CapabilityStore(context: Context) {
     private val prefs = context.applicationContext
         .getSharedPreferences("veradesk.capabilities", Context.MODE_PRIVATE)
 
-    fun isEnabled(capability: String): Boolean = prefs.getBoolean(capability, true)
+    fun isEnabled(capability: String): Boolean =
+        prefs.getBoolean(capability, defaultEnabled(capability))
 
     fun setEnabled(capability: String, enabled: Boolean) {
         prefs.edit().putBoolean(capability, enabled).apply()
@@ -19,4 +20,8 @@ class CapabilityStore(context: Context) {
     fun reset() {
         prefs.edit().clear().apply()
     }
+
+    /** The remote terminal is the only capability that is off until opted in. */
+    private fun defaultEnabled(capability: String): Boolean =
+        capability != Capability.TERMINAL
 }

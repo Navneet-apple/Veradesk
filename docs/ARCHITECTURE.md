@@ -88,6 +88,10 @@ encoded in the payload header rather than JSON to avoid per-frame JSON cost.
 - `MicStreamer` reads 16 kHz mono PCM and sends `AUDIO` frames.
 - `SystemAudioStreamer` captures media/game playback from the active
   MediaProjection and sends `SYSTEM_AUDIO` frames alongside the screen.
+- `TerminalSession` runs `/system/bin/sh` as the app user, or `su -c` when the
+  controlled user enables the separate root-shell switch. It is a consented
+  per-session process with no PTY and is killed when the session or terminal
+  closes.
 - `InputInjector` keeps a local `su` shell open for allowlisted `input`
   commands. Coordinates and key codes are integers; text is sanitized.
 - `FileBridge`, `DeviceInfoProvider`, `ClipboardBridge` and `SystemActions`
@@ -104,9 +108,14 @@ encoded in the payload header rather than JSON to avoid per-frame JSON cost.
   separate players so they can be muted independently.
 - `MicWaveView` renders a live amplitude waveform for microphone frames.
 - `SessionActivity` exposes screen, mic, camera, text, key, files, clipboard,
-  notifications, device info, app list and system actions. Screen and camera
-  open fullscreen with minimize, a floating mini player and Picture-in-Picture
-  when the host leaves the app.
+  notifications, device info, app list, terminal and system actions. The HUD
+  adds live stream settings (quality, FPS, bitrate, capture scale), a stats
+  overlay (FPS, throughput, RTT, capture mode, resolution) and a terminal panel.
+  Screen and camera open fullscreen with minimize, a floating mini player and
+  Picture-in-Picture when the host leaves the app.
+- `HostClient` tries the direct LAN transport and automatically falls back to
+  the relay when both relay settings and local network attempts are available.
+  A `ping`/`pong` loop measures round-trip time for the stats overlay.
 
 ## Failure behavior
 

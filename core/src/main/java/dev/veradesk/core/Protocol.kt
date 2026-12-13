@@ -23,6 +23,7 @@ object Kind {
 /** Host -> controlled command names. */
 object Cmd {
     const val SCREEN_START = "screen_start"
+    const val SCREEN_CONFIG = "screen_config"
     const val SCREEN_STOP = "screen_stop"
     const val SCREEN_AUDIO_START = "screen_audio_start"
     const val SCREEN_AUDIO_STOP = "screen_audio_stop"
@@ -47,6 +48,10 @@ object Cmd {
     const val NOTIFICATIONS_GET = "notifications_get"
     const val CLIPBOARD_GET = "clipboard_get"
     const val CLIPBOARD_SET = "clipboard_set"
+    const val TERMINAL_OPEN = "terminal_open"
+    const val TERMINAL_INPUT = "terminal_input"
+    const val TERMINAL_RESIZE = "terminal_resize"
+    const val TERMINAL_CLOSE = "terminal_close"
     const val SYSTEM = "system"
     const val PING = "ping"
     const val DISCONNECT = "disconnect"
@@ -61,6 +66,7 @@ object Ev {
     const val FILE_DATA = "file_data"
     const val NOTIFICATIONS = "notifications"
     const val CLIPBOARD = "clipboard"
+    const val TERMINAL = "terminal"
     const val PONG = "pong"
     const val PROJECTION = "projection"
     const val DISPLAY_RESIZE = "display_resize"
@@ -79,6 +85,7 @@ object Capability {
     const val NOTIFICATIONS = "notifications"
     const val CLIPBOARD = "clipboard"
     const val SCREEN_AUDIO = "screenaudio"
+    const val TERMINAL = "terminal"
 
     val all = listOf(
         SCREEN,
@@ -90,7 +97,8 @@ object Capability {
         FILES,
         SYSTEM,
         NOTIFICATIONS,
-        CLIPBOARD
+        CLIPBOARD,
+        TERMINAL
     )
 }
 

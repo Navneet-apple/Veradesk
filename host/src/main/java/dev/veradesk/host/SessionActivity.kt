@@ -26,6 +26,8 @@ import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.SeekBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.addCallback
@@ -40,8 +42,10 @@ import dev.veradesk.core.AudioFrame
 import dev.veradesk.core.Identity
 import dev.veradesk.core.PairingStore
 import dev.veradesk.core.PeerInfo
+import dev.veradesk.core.Protocol
 import dev.veradesk.core.Role
 import dev.veradesk.core.SessionLog
+import dev.veradesk.core.WireType
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -105,6 +109,14 @@ class SessionActivity : AppCompatActivity() {
     private lateinit var tvHudTelemetry: TextView
     private lateinit var hudStatusDot: TextView
     private lateinit var btnHudMute: MaterialButton
+    private lateinit var btnHudDisplay: MaterialButton
+    private lateinit var btnHudStats: MaterialButton
+    private lateinit var btnHudTerminal: MaterialButton
+    private lateinit var tvStatsOverlay: TextView
+    private lateinit var terminalPanel: View
+    private lateinit var tvTerminalOutput: TextView
+    private lateinit var terminalScroll: ScrollView
+    private lateinit var etTerminalInput: EditText
 
     private lateinit var client: HostClient
     private val micAudio = AudioPlayer(AudioAttributes.USAGE_MEDIA, AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -148,6 +160,22 @@ class SessionActivity : AppCompatActivity() {
     private var framesInWindow = 0
     private var windowStartedAt = 0L
     private var currentFps = 0
+    private var bytesInWindow = 0L
+    private var currentKbps = 0
+    private var rttMs = -1L
+    private var statsVisible = false
+    private var captureMode = "unknown"
+    private var lastRemoteWidth = 0
+    private var lastRemoteHeight = 0
+
+    private var screenQuality = 60
+    private var screenMaxFps = 24
+    private var screenBitrateKbps = 4_000
+    private var screenScalePercent = 100
+
+    private var terminalVisible = false
+    private val terminalBuffer = StringBuilder()
+    private var pingRunnable: Runnable? = null
 
     private val screenUpdateLock = Any()
     private var pendingScreenUpdate: ScreenUpdate? = null
@@ -195,6 +223,14 @@ class SessionActivity : AppCompatActivity() {
         tvHudTelemetry = findViewById(R.id.tvHudTelemetry)
         hudStatusDot = findViewById(R.id.hudStatusDot)
         btnHudMute = findViewById(R.id.btnHudMute)
+        btnHudDisplay = findViewById(R.id.btnHudDisplay)
+        btnHudStats = findViewById(R.id.btnHudStats)
+        btnHudTerminal = findViewById(R.id.btnHudTerminal)
+        tvStatsOverlay = findViewById(R.id.tvStatsOverlay)
+        terminalPanel = findViewById(R.id.terminalPanel)
+        tvTerminalOutput = findViewById(R.id.tvTerminalOutput)
+        terminalScroll = findViewById(R.id.terminalScroll)
+        etTerminalInput = findViewById(R.id.etTerminalInput)
 
         applyInsets()
         bindSessionControls()
@@ -354,6 +390,39 @@ class SessionActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnHudKeyframe).setOnClickListener { requestKeyframe() }
         findViewById<MaterialButton>(R.id.btnHudSendText).setOnClickListener { sendHudText() }
         findViewById<MaterialButton>(R.id.btnHudCloseText).setOnClickListener { hideTextBar() }
+        btnHudDisplay.setOnClickListener { showDisplaySettings() }
+        btnHudStats.setOnClickListener { toggleStats() }
+        btnHudTerminal.setOnClickListener { openTerminal() }
+        findViewById<MaterialButton>(R.id.btnTerminalClose).setOnClickListener { closeTerminal() }
+        findViewById<MaterialButton>(R.id.btnTerminalSend).setOnClickListener { sendTerminalInput() }
+        findViewById<MaterialButton>(R.id.btnTerminalEnter).setOnClickListener {
+            client.terminalInput("\n")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalEsc).setOnClickListener {
+            client.terminalInput("\u001b")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalTab).setOnClickListener {
+            client.terminalInput("\t")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalCtrlC).setOnClickListener {
+            client.terminalInput("\u0003")
+            appendTerminal("^C\n")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalCtrlD).setOnClickListener {
+            client.terminalInput("\u0004")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalUp).setOnClickListener {
+            client.terminalInput("\u001b[A")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalDown).setOnClickListener {
+            client.terminalInput("\u001b[B")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalLeft).setOnClickListener {
+            client.terminalInput("\u001b[D")
+        }
+        findViewById<MaterialButton>(R.id.btnTerminalRight).setOnClickListener {
+            client.terminalInput("\u001b[C")
+        }
 
         findViewById<MaterialButton>(R.id.btnFullFront).setOnClickListener {
             cameraFacing = "front"
@@ -383,13 +452,22 @@ class SessionActivity : AppCompatActivity() {
                 tvTitle.text = peer.name
                 tvStatus.text = "Secure session • ${peer.fingerprintHex.take(16)}…"
                 SessionLog.log("host", "Connected to ${peer.name}")
+                startPingLoop()
                 client.getInfo()
                 beginScreen()
             }
         }
 
         override fun onScreen(bitmap: Bitmap, deviceWidth: Int, deviceHeight: Int) {
+            lastRemoteWidth = deviceWidth
+            lastRemoteHeight = deviceHeight
             queueScreenFrame(bitmap, deviceWidth, deviceHeight)
+        }
+
+        override fun onTraffic(type: Byte, bytes: Int) {
+            if (type == WireType.SCREEN || type == WireType.VIDEO) {
+                bytesInWindow += bytes
+            }
         }
 
         override fun onCamera(bitmap: Bitmap, facing: String) {
@@ -433,6 +511,8 @@ class SessionActivity : AppCompatActivity() {
         override fun onClosed(reason: String) {
             runOnUiThread {
                 sessionEnded = true
+                stopPingLoop()
+                closeTerminal()
                 resetRemoteState()
                 setControlsEnabled(false)
                 btnDisconnect.text = "Reconnect"
@@ -499,7 +579,7 @@ class SessionActivity : AppCompatActivity() {
                 if (!screenActive) {
                     beginScreen()
                 } else {
-                    client.startScreen()
+                    client.startScreen(screenQuality, screenMaxFps, screenBitrateKbps, screenScalePercent)
                     scheduleScreenRetry()
                 }
             }
@@ -591,7 +671,7 @@ class SessionActivity : AppCompatActivity() {
         systemAudioEnabled = true
         updateAudioUi()
         updateToggleLabels()
-        client.startScreen()
+        client.startScreen(screenQuality, screenMaxFps, screenBitrateKbps, screenScalePercent)
         scheduleScreenRetry()
     }
 
@@ -674,7 +754,7 @@ class SessionActivity : AppCompatActivity() {
             override fun run() {
                 if (!screenDesired || screenFramesReceived || !client.isConnected) return
                 if (attempts++ >= 15) return
-                client.startScreen()
+                client.startScreen(screenQuality, screenMaxFps, screenBitrateKbps, screenScalePercent)
                 mainHandler.postDelayed(this, RETRY_INTERVAL_MS)
             }
         }
@@ -739,9 +819,16 @@ class SessionActivity : AppCompatActivity() {
         val elapsed = now - windowStartedAt
         if (elapsed >= 1_000L) {
             currentFps = (framesInWindow * 1000L / elapsed).toInt()
+            currentKbps = (bytesInWindow * 8L / elapsed).toInt()
             framesInWindow = 0
+            bytesInWindow = 0L
             windowStartedAt = now
-            tvHudTelemetry.text = "$currentFps fps"
+            tvHudTelemetry.text = if (currentKbps > 0) {
+                "$currentFps fps · ${currentKbps / 1000.0} Mbps"
+            } else {
+                "$currentFps fps"
+            }
+            updateStatsOverlay()
         }
     }
 
@@ -887,6 +974,258 @@ class SessionActivity : AppCompatActivity() {
         toast("Keyframe requested")
     }
 
+    private fun showDisplaySettings() {
+        if (!client.isConnected) {
+            toast("Connect to a device first")
+            return
+        }
+        val pad = dp(16)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val qualityLabel = TextView(this).apply {
+            text = "Image quality · $screenQuality"
+            setTextColor(getColor(R.color.vd_text_primary))
+        }
+        val qualityBar = SeekBar(this).apply {
+            max = 75
+            progress = screenQuality - 20
+        }
+        val fpsLabel = TextView(this).apply {
+            text = "Frame rate · $screenMaxFps fps"
+            setTextColor(getColor(R.color.vd_text_primary))
+        }
+        val fpsBar = SeekBar(this).apply {
+            max = 29
+            progress = screenMaxFps - 1
+        }
+        val bitrateLabel = TextView(this).apply {
+            text = "Bitrate · ${screenBitrateKbps / 1000.0} Mbps"
+            setTextColor(getColor(R.color.vd_text_primary))
+        }
+        val bitrateBar = SeekBar(this).apply {
+            max = 117
+            progress = (screenBitrateKbps - 300) / 100
+        }
+        val scaleLabel = TextView(this).apply {
+            text = "Capture scale · $screenScalePercent%"
+            setTextColor(getColor(R.color.vd_text_primary))
+        }
+        val scaleBar = SeekBar(this).apply {
+            max = 75
+            progress = screenScalePercent - 25
+        }
+
+        qualityBar.setOnSeekBarChangeListener(simpleSeekListener {
+            screenQuality = it + 20
+            qualityLabel.text = "Image quality · $screenQuality"
+        })
+        fpsBar.setOnSeekBarChangeListener(simpleSeekListener {
+            screenMaxFps = it + 1
+            fpsLabel.text = "Frame rate · $screenMaxFps fps"
+        })
+        bitrateBar.setOnSeekBarChangeListener(simpleSeekListener {
+            screenBitrateKbps = 300 + it * 100
+            bitrateLabel.text = "Bitrate · ${screenBitrateKbps / 1000.0} Mbps"
+        })
+        scaleBar.setOnSeekBarChangeListener(simpleSeekListener {
+            screenScalePercent = it + 25
+            scaleLabel.text = "Capture scale · $screenScalePercent%"
+        })
+
+        val presets = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        fun preset(label: String, quality: Int, fps: Int, bitrate: Int, scale: Int) {
+            val button = Button(this).apply {
+                text = label
+                setOnClickListener {
+                    screenQuality = quality
+                    screenMaxFps = fps
+                    screenBitrateKbps = bitrate
+                    screenScalePercent = scale
+                    qualityBar.progress = quality - 20
+                    fpsBar.progress = fps - 1
+                    bitrateBar.progress = ((bitrate - 300) / 100).coerceIn(0, 117)
+                    scaleBar.progress = scale - 25
+                    qualityLabel.text = "Image quality · $quality"
+                    fpsLabel.text = "Frame rate · $fps fps"
+                    bitrateLabel.text = "Bitrate · ${bitrate / 1000.0} Mbps"
+                    scaleLabel.text = "Capture scale · $scale%"
+                }
+            }
+            presets.addView(button, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        preset("Smooth", 35, 30, 1_500, 75)
+        preset("Balanced", 60, 24, 4_000, 100)
+        preset("Quality", 85, 20, 8_000, 100)
+
+        val note = TextView(this).apply {
+            text = "Bitrate and frame rate apply to the H.264 root capture path. " +
+                "JPEG fallback uses quality and scale."
+            setTextColor(getColor(R.color.vd_text_secondary))
+            textSize = 11f
+            setPadding(0, dp(8), 0, 0)
+        }
+
+        layout.addView(presets)
+        layout.addView(qualityLabel)
+        layout.addView(qualityBar)
+        layout.addView(fpsLabel)
+        layout.addView(fpsBar)
+        layout.addView(bitrateLabel)
+        layout.addView(bitrateBar)
+        layout.addView(scaleLabel)
+        layout.addView(scaleBar)
+        layout.addView(note)
+
+        AlertDialog.Builder(this)
+            .setTitle("Stream settings")
+            .setView(layout)
+            .setPositiveButton("Apply") { _, _ -> applyScreenConfig() }
+            .setNeutralButton("Keyframe") { _, _ -> requestKeyframe() }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
+    private fun simpleSeekListener(onChange: (Int) -> Unit) = object : SeekBar.OnSeekBarChangeListener {
+        override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+            if (fromUser) onChange(progress)
+        }
+
+        override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+        override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+    }
+
+    private fun applyScreenConfig() {
+        if (screenActive && client.isConnected) {
+            client.configureScreen(
+                screenQuality,
+                screenMaxFps,
+                screenBitrateKbps,
+                screenScalePercent
+            )
+            tvStatus.text =
+                "Applying ${screenMaxFps} fps · ${screenBitrateKbps / 1000.0} Mbps · scale $screenScalePercent%"
+            toast("Stream settings sent")
+        } else {
+            toast("Settings saved; they apply when screen sharing starts")
+        }
+        updateStatsOverlay()
+    }
+
+    private fun toggleStats() {
+        statsVisible = !statsVisible
+        tvStatsOverlay.visibility = if (statsVisible) View.VISIBLE else View.GONE
+        btnHudStats.text = if (statsVisible) "Stats ●" else "Stats"
+        updateStatsOverlay()
+    }
+
+    private fun updateStatsOverlay() {
+        if (!::tvStatsOverlay.isInitialized || !statsVisible) return
+        val resolution = if (lastRemoteWidth > 0 && lastRemoteHeight > 0) {
+            "${lastRemoteWidth}×${lastRemoteHeight}"
+        } else {
+            "--"
+        }
+        tvStatsOverlay.text = buildString {
+            append("FPS   ").append(if (currentFps > 0) currentFps else "--").append('\n')
+            append("DATA  ").append(if (currentKbps > 0) "${currentKbps / 1000.0} Mbps" else "--").append('\n')
+            append("RTT   ").append(if (rttMs >= 0) "$rttMs ms" else "--").append('\n')
+            append("CAP   ").append(captureMode).append('\n')
+            append("MODE  ").append("${screenMaxFps}fps · ${screenBitrateKbps / 1000.0} Mbps · ${screenScalePercent}%")
+            append('\n')
+            append("SIZE  ").append(resolution)
+        }
+    }
+
+    private fun startPingLoop() {
+        stopPingLoop()
+        val runnable = object : Runnable {
+            override fun run() {
+                if (!client.isConnected) return
+                client.ping()
+                mainHandler.postDelayed(this, 3_000L)
+            }
+        }
+        pingRunnable = runnable
+        mainHandler.postDelayed(runnable, 1_500L)
+    }
+
+    private fun stopPingLoop() {
+        pingRunnable?.let { mainHandler.removeCallbacks(it) }
+        pingRunnable = null
+    }
+
+    private fun openTerminal() {
+        if (!client.isConnected) {
+            toast("Connect to a device first")
+            return
+        }
+        if (terminalVisible) return
+        terminalVisible = true
+        terminalBuffer.setLength(0)
+        terminalBuffer.append("Opening remote terminal…\n")
+        tvTerminalOutput.text = terminalBuffer.toString()
+        terminalPanel.visibility = View.VISIBLE
+        findViewById<TextView>(R.id.tvTerminalMode).text = "Connecting…"
+        hudPanel.visibility = View.GONE
+        hudDismissLayer.visibility = View.GONE
+        etTerminalInput.requestFocus()
+        val imm = getSystemService(InputMethodManager::class.java)
+        imm?.showSoftInput(etTerminalInput, InputMethodManager.SHOW_IMPLICIT)
+        client.terminalOpen(120, 40)
+    }
+
+    private fun closeTerminal() {
+        if (!terminalVisible) return
+        terminalVisible = false
+        terminalPanel.visibility = View.GONE
+        etTerminalInput.text?.clear()
+        client.terminalClose()
+        if (overlayContainer.visibility == View.VISIBLE) expandHud()
+    }
+
+    private fun sendTerminalInput() {
+        val value = etTerminalInput.text.toString()
+        if (value.isEmpty()) return
+        client.terminalInput("$value\n")
+        appendTerminal("veradesk:${'$'} $value\n")
+        etTerminalInput.setText("")
+    }
+
+    private fun handleTerminalEvent(data: JSONObject) {
+        when (data.optString("type")) {
+            "started" -> {
+                val shell = data.optString("shell", "app")
+                findViewById<TextView>(R.id.tvTerminalMode).text =
+                    if (shell == "root") "Root shell" else "App shell"
+                appendTerminal("Connected to $shell shell.\n")
+            }
+            "data" -> {
+                val encoded = data.optString("data")
+                if (encoded.isNotEmpty()) {
+                    runCatching { Base64.getDecoder().decode(encoded) }
+                        .getOrNull()
+                        ?.let { appendTerminal(String(it, Charsets.UTF_8)) }
+                }
+            }
+            "exit" -> appendTerminal("\n[terminal exited: ${data.optInt("code", -1)}]\n")
+            "error" -> appendTerminal("\n[terminal error] ${data.optString("message")}\n")
+        }
+    }
+
+    private fun appendTerminal(text: String) {
+        if (!terminalVisible) return
+        terminalBuffer.append(text)
+        if (terminalBuffer.length > 120_000) {
+            terminalBuffer.delete(0, terminalBuffer.length - 120_000)
+        }
+        tvTerminalOutput.text = terminalBuffer.toString()
+        terminalScroll.post { terminalScroll.fullScroll(View.FOCUS_DOWN) }
+    }
+
     private fun saveScreenshot() {
         val bitmap = latestScreen ?: latestCamera
         if (bitmap == null) {
@@ -967,7 +1306,7 @@ class SessionActivity : AppCompatActivity() {
             }
             "projection" -> {
                 if (data.optBoolean("ready") && screenDesired && !screenFramesReceived) {
-                    client.startScreen()
+                    client.startScreen(screenQuality, screenMaxFps, screenBitrateKbps, screenScalePercent)
                 }
             }
             "info" -> showInfo(data)
@@ -978,7 +1317,11 @@ class SessionActivity : AppCompatActivity() {
             "clipboard" -> showClipboardResult(data)
             "capture_mode" -> {
                 val mode = data.optString("mode")
-                if (mode.isNotEmpty()) tvStatus.text = "Capture: $mode"
+                if (mode.isNotEmpty()) {
+                    captureMode = mode
+                    tvStatus.text = "Capture: $mode"
+                    updateStatsOverlay()
+                }
             }
             "display_power" -> {
                 tvStatus.text = if (data.optBoolean("on")) "Display on" else "Display off"
@@ -986,9 +1329,19 @@ class SessionActivity : AppCompatActivity() {
             "display_resize" -> {
                 val width = data.optInt("width")
                 val height = data.optInt("height")
-                if (width > 0 && height > 0) tvStatus.text = "Remote display ${width}×$height"
+                if (width > 0 && height > 0) {
+                    lastRemoteWidth = width
+                    lastRemoteHeight = height
+                    tvStatus.text = "Remote display ${width}×$height"
+                    updateStatsOverlay()
+                }
             }
-            "pong" -> Unit
+            "pong" -> {
+                val rtt = data.optLong("rtt", -1L)
+                if (rtt >= 0) rttMs = rtt
+                updateStatsOverlay()
+            }
+            Protocol.Ev.TERMINAL -> handleTerminalEvent(data)
         }
     }
 
@@ -1013,6 +1366,8 @@ class SessionActivity : AppCompatActivity() {
         hudDismissLayer.visibility = View.GONE
         hudEdgeTab.visibility = View.GONE
         textInputBar.visibility = View.GONE
+        terminalPanel.visibility = View.GONE
+        terminalVisible = false
         cameraOverlayControls.visibility = View.GONE
         displayedFeature = Feature.NONE
         hudMinimized = false
@@ -1281,6 +1636,7 @@ class SessionActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopPingLoop()
         cancelScreenRetry()
         cancelCameraRetry()
         cancelEdgeDim()

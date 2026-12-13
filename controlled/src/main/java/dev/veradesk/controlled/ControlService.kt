@@ -15,6 +15,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.IBinder
 import android.os.PowerManager
 import android.os.SystemClock
+import android.util.Base64
 import android.util.DisplayMetrics
 import android.view.MotionEvent
 import android.view.WindowManager
@@ -50,8 +51,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Foreground service that owns the controlled-device session, enforces
- * capability switches and dispatches allowlisted commands. No arbitrary shell
- * is exposed: every root command is constructed locally.
+ * capability switches and dispatches allowlisted commands. Root commands are
+ * constructed locally; the opt-in terminal is a separately consented process.
  */
 class ControlService : Service() {
 
@@ -189,6 +190,9 @@ class ControlService : Service() {
     private var pendingProjection: MediaProjection? = null
 
     @Volatile
+    private var terminalSession: TerminalSession? = null
+
+    @Volatile
     private var rootDaemon: RootDaemonClient? = null
     private val daemonStarting = AtomicInteger(0)
     @Volatile
@@ -307,6 +311,8 @@ class ControlService : Service() {
         running.set(false)
         serviceRunning = false
         projectionReady = false
+        terminalSession?.close()
+        terminalSession = null
         session?.close()
         session = null
         runCatching { serverSocket?.close() }
@@ -479,6 +485,8 @@ class ControlService : Service() {
         } finally {
             runCatching { secure?.close() }
             runCatching { socket.close() }
+            terminalSession?.close()
+            terminalSession = null
             stopMedia()
             session = null
             connectedHost = null
@@ -499,7 +507,10 @@ class ControlService : Service() {
         SessionLog.log("cmd", name)
 
         when (name) {
-            Cmd.PING -> current.event(Ev.PONG, JSONObject().put("time", System.currentTimeMillis()))
+            Cmd.PING -> current.event(
+                Ev.PONG,
+                JSONObject().put("time", data.optLong("time", System.currentTimeMillis()))
+            )
 
             Cmd.DISCONNECT -> {
                 intentionalClose.set(true)
@@ -586,6 +597,11 @@ class ControlService : Service() {
             Cmd.SCREEN_START -> {
                 if (!requireCapability(current, Capability.SCREEN)) return
                 startScreen(current, data)
+            }
+
+            Cmd.SCREEN_CONFIG -> {
+                if (!requireCapability(current, Capability.SCREEN)) return
+                applyScreenConfig(current, data)
             }
 
             Cmd.SCREEN_STOP -> {
@@ -713,6 +729,71 @@ class ControlService : Service() {
                 }
             }
 
+            Cmd.TERMINAL_OPEN -> {
+                if (!requireCapability(current, Capability.TERMINAL)) return
+                if (!prefs.terminalEnabled) {
+                    current.error("Remote terminal is disabled on the controlled device")
+                    return
+                }
+                terminalSession?.close()
+                val useRoot = prefs.terminalUseRoot && RootManager.authorized
+                val terminal = TerminalSession(
+                    useRoot = useRoot,
+                    onData = { bytes ->
+                        current.event(
+                            Ev.TERMINAL,
+                            JSONObject()
+                                .put("type", "data")
+                                .put("data", Base64.encodeToString(bytes, Base64.NO_WRAP))
+                        )
+                    },
+                    onExit = { code ->
+                        terminalSession = null
+                        current.event(
+                            Ev.TERMINAL,
+                            JSONObject().put("type", "exit").put("code", code)
+                        )
+                    },
+                    onError = { message -> current.error(message) }
+                )
+                if (terminal.start()) {
+                    terminalSession = terminal
+                    current.event(
+                        Ev.TERMINAL,
+                        JSONObject()
+                            .put("type", "started")
+                            .put("shell", if (useRoot) "root" else "app")
+                    )
+                    status(
+                        current,
+                        "Terminal opened (${if (useRoot) "root" else "app user"} shell)"
+                    )
+                } else {
+                    current.event(
+                        Ev.TERMINAL,
+                        JSONObject().put("type", "error").put("message", "Unable to start terminal")
+                    )
+                }
+            }
+
+            Cmd.TERMINAL_INPUT -> {
+                if (!requireCapability(current, Capability.TERMINAL)) return
+                val text = data.optString("text")
+                if (text.isEmpty()) return
+                terminalSession?.write(text.toByteArray(Charsets.UTF_8))
+            }
+
+            Cmd.TERMINAL_RESIZE -> {
+                if (!requireCapability(current, Capability.TERMINAL)) return
+                terminalSession?.resize(data.optInt("cols", 120), data.optInt("rows", 40))
+            }
+
+            Cmd.TERMINAL_CLOSE -> {
+                terminalSession?.close()
+                terminalSession = null
+                status(current, "Terminal closed")
+            }
+
             Cmd.SYSTEM -> {
                 if (!requireCapability(current, Capability.SYSTEM)) return
                 val action = data.optString("action")
@@ -729,11 +810,13 @@ class ControlService : Service() {
     private fun startScreen(current: Session, data: JSONObject) {
         val quality = data.optInt("quality", 55)
         val maxFps = data.optInt("maxFps", 24)
+        val bitrate = data.optInt("bitrate", 4_000)
+        val scale = data.optInt("scale", 100)
 
         // Prefer the privileged daemon: zero consent, lock-screen ready.
         if (RootManager.authorized) {
             val daemon = ensureRootDaemon()
-            if (daemon != null && daemon.connected && daemon.startCapture(quality, maxFps)) {
+            if (daemon != null && daemon.connected && daemon.startCapture(quality, maxFps, bitrate, scale)) {
                 screenStreamer?.stop()
                 screenStreamer = null
                 stopSystemAudio()
@@ -790,7 +873,7 @@ class ControlService : Service() {
                 }
             )
         }
-        val started = screenStreamer?.start(projection, quality, maxFps) == true
+        val started = screenStreamer?.start(projection, quality, maxFps, scale) == true
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             screenStreaming = true
@@ -805,6 +888,32 @@ class ControlService : Service() {
         } else {
             current.error("Unable to start screen streaming")
         }
+    }
+
+    private fun applyScreenConfig(current: Session, data: JSONObject) {
+        val quality = data.optInt("quality", 55)
+        val maxFps = data.optInt("maxFps", 24)
+        val bitrate = data.optInt("bitrate", 4_000)
+        val scale = data.optInt("scale", 100)
+        val daemon = rootDaemon
+        if (daemon != null && daemon.connected && screenStreaming && captureMode.startsWith("root")) {
+            if (!daemon.startCapture(quality, maxFps, bitrate, scale)) {
+                current.error("Unable to apply the new capture settings")
+                return
+            }
+            status(
+                current,
+                "Stream updated · ${maxFps}fps · ${bitrate / 1000.0} Mbps · scale $scale%"
+            )
+            return
+        }
+        val streamer = screenStreamer
+        if (streamer != null && streamer.streaming) {
+            streamer.configure(quality, maxFps, scale)
+            status(current, "Stream updated · ${maxFps}fps · quality $quality · scale $scale%")
+            return
+        }
+        current.error("Start screen sharing before changing stream settings")
     }
 
     private fun startCamera(current: Session, facing: String) {

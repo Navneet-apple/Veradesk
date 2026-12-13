@@ -14,7 +14,8 @@ allowlisted system operations, not for a remote root shell.
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Screen viewing | Implemented | Fullscreen host viewer with minimize/PiP; rooted devices use the persistent root capture daemon (H.264 with automatic screencap fallback), non-root devices use one MediaProjection consent per service session |
+| Screen viewing | Implemented | Fullscreen host viewer with minimize/PiP and live quality/FPS/bitrate/scale controls plus a stats overlay; rooted devices use the persistent root capture daemon (H.264 with automatic screencap fallback), non-root devices use one MediaProjection consent per service session |
+| Remote terminal | Opt-in | Disabled by default on the controlled device; app-user shell, with a separate root-shell switch, opened per session from the host HUD |
 | System/playback audio | Implemented | Captured with the screen stream via Android playback capture (best effort) |
 | Touch, swipe, text, keys | Implemented | Requires root; uses allowlisted `input` commands |
 | Camera stream | Implemented | Fullscreen viewer with in-view camera controls; user-visible indicators remain |

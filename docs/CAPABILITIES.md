@@ -6,6 +6,7 @@
 | --- | --- | --- |
 | `screen_start` | `VIDEO` H.264 frames, or `SCREEN` JPEG fallback + `SYSTEM_AUDIO` | Root capture daemon on rooted devices; otherwise MediaProjection consent |
 | `screen_compat` | status | Root daemon; forces the always-available `screencap` pipeline |
+| `screen_config` | status | Same permission as `screen_start`; applies live FPS, bitrate and capture scale |
 | `screen_stop` | status | — |
 | `screen_audio_start` | `SYSTEM_AUDIO` PCM frames | Root daemon (REMOTE_SUBMIX) or MediaProjection + `RECORD_AUDIO` |
 | `screen_audio_stop` | status | — |
@@ -25,6 +26,10 @@
 | `clipboard_get` | `clipboard` JSON | Direct read if focused, root fallback |
 | `clipboard_set` | `clipboard` JSON | Root `cmd clipboard set` fallback |
 | `system` | status | Root; fixed action allowlist |
+| `terminal_open` | `terminal` started/error | Terminal capability and remote-terminal setting enabled on the controlled device |
+| `terminal_input` | `terminal` data | Same as `terminal_open`; UTF-8 bytes, base64 on the wire |
+| `terminal_resize` | — | Same as `terminal_open`; recorded, pipes have no PTY |
+| `terminal_close` | status | — |
 | `ping` | `pong` | — |
 | `disconnect` | closes session | — |
 
@@ -50,6 +55,8 @@
 - **New code** rotates the pairing code; existing identity pins remain.
 - **Forget remembered helpers** clears pins, code and relay room.
 - **Relay** makes the controlled app dial out to the relay while idle.
+- **Remote terminal** is opt-in and off by default. **Allow root shell** is a
+  second switch and only takes effect when root access is authorized.
 
 ## Android restrictions
 
@@ -121,10 +128,20 @@ best effort: apps that opt out stay silent, and some OEMs route audio
 differently. Both streams use the same encrypted TCP channel as screen/camera
 data.
 
+### Terminal
+
+The remote terminal is a separate opt-in capability and is disabled by default.
+The host can only open it while the session is connected and the controlled user
+has enabled **Remote terminal** on the dashboard. By default the shell runs as
+the Veradesk app user (`/system/bin/sh`); **Allow root shell** switches to
+`su -c` and is only honored when root access is already authorized. There is no
+PTY, so prompts and line editing depend on the shell; the host provides Enter,
+Tab, Esc, Ctrl-C, Ctrl-D and arrow-key buttons, and renders output in a
+monospace panel. Closing the session or the terminal kills the shell process.
+
 ## Not implemented
 
 - Silent/automatic MediaProjection approval without root.
-- Remote shell (arbitrary commands).
 - Input method/text injection for arbitrary Unicode.
 - Screen rotation-aware virtual display recreation.
 - Camera JPEG orientation correction; some devices produce rotated or mirrored frames.

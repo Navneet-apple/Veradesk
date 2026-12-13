@@ -442,6 +442,18 @@ class ControlledActivity : AppCompatActivity() {
         bindCapability(findViewById(R.id.chkSystem), Capability.SYSTEM)
         bindCapability(findViewById(R.id.chkNotifications), Capability.NOTIFICATIONS)
         bindCapability(findViewById(R.id.chkClipboard), Capability.CLIPBOARD)
+        bindCapability(findViewById(R.id.chkTerminal), Capability.TERMINAL)
+
+        val rootShell = findViewById<MaterialSwitch>(R.id.switchTerminalRoot)
+        rootShell.isChecked = prefs.terminalUseRoot
+        rootShell.isEnabled = prefs.terminalEnabled
+        rootShell.setOnCheckedChangeListener { _, checked ->
+            prefs.terminalUseRoot = checked
+            if (checked && !RootManager.authorized) {
+                toast("Root access is unavailable; the terminal runs as the app user")
+            }
+            updateCapabilityBadges()
+        }
 
         capabilityBadges[Capability.SCREEN] = findViewById(R.id.tvBadgeScreen)
         capabilityBadges[Capability.SCREEN_AUDIO] = findViewById(R.id.tvBadgeScreenAudio)
@@ -453,6 +465,7 @@ class ControlledActivity : AppCompatActivity() {
         capabilityBadges[Capability.SYSTEM] = findViewById(R.id.tvBadgeSystem)
         capabilityBadges[Capability.NOTIFICATIONS] = findViewById(R.id.tvBadgeNotifications)
         capabilityBadges[Capability.CLIPBOARD] = findViewById(R.id.tvBadgeClipboard)
+        capabilityBadges[Capability.TERMINAL] = findViewById(R.id.tvBadgeTerminal)
         updateCapabilityBadges()
     }
 
@@ -497,6 +510,17 @@ class ControlledActivity : AppCompatActivity() {
             Capability.NOTIFICATIONS ->
                 if (VeradeskNotificationListener.isEnabled(this)) "Ready" to R.color.vd_success
                 else "Needs Permission" to R.color.vd_warning
+            Capability.TERMINAL ->
+                when {
+                    !capabilities.isEnabled(Capability.TERMINAL) ->
+                        "Off" to R.color.vd_text_secondary
+                    prefs.terminalUseRoot && root ->
+                        "Root shell" to R.color.vd_primary
+                    prefs.terminalUseRoot ->
+                        "Root unavailable" to R.color.vd_warning
+                    else ->
+                        "App shell" to R.color.vd_success
+                }
             Capability.DEVICE, Capability.CLIPBOARD ->
                 "Ready" to R.color.vd_success
             else -> "Ready" to R.color.vd_success
@@ -507,7 +531,16 @@ class ControlledActivity : AppCompatActivity() {
         view.isChecked = capabilities.isEnabled(capability)
         view.setOnCheckedChangeListener { _, checked ->
             capabilities.setEnabled(capability, checked)
+            if (capability == Capability.TERMINAL) {
+                prefs.terminalEnabled = checked
+                findViewById<MaterialSwitch>(R.id.switchTerminalRoot).isEnabled = checked
+                if (!checked) {
+                    prefs.terminalUseRoot = false
+                    findViewById<MaterialSwitch>(R.id.switchTerminalRoot).isChecked = false
+                }
+            }
             SessionLog.log("access", "$capability ${if (checked) "enabled" else "disabled"}")
+            updateCapabilityBadges()
         }
     }
 

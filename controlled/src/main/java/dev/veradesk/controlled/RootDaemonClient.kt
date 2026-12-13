@@ -71,9 +71,16 @@ class RootDaemonClient(
     val isActive: Boolean
         get() = running.get()
 
+    private data class CaptureOptions(
+        val quality: Int,
+        val fps: Int,
+        val bitrateKbps: Int,
+        val scalePercent: Int
+    )
+
     /** Latest requested capture parameters, replayed after a reconnect. */
     @Volatile
-    private var pendingCapture: Pair<Int, Int>? = null
+    private var pendingCapture: CaptureOptions? = null
 
     /** Launches the daemon process and supervises the loopback connection. */
     fun start(): Boolean {
@@ -229,9 +236,16 @@ class RootDaemonClient(
     private fun replayPendingCapture() {
         val params = pendingCapture ?: return
         captureActive = true
-        send(JSONObject().put("cmd", "start").put("quality", params.first).put("fps", params.second))
+        send(captureCommand(params))
         send(JSONObject().put("cmd", "keyframe"))
     }
+
+    private fun captureCommand(params: CaptureOptions): JSONObject = JSONObject()
+        .put("cmd", "start")
+        .put("quality", params.quality)
+        .put("fps", params.fps)
+        .put("bitrate", params.bitrateKbps)
+        .put("scale", params.scalePercent)
 
     private fun readLoop() {
         val input = pendingInput ?: return
@@ -275,15 +289,21 @@ class RootDaemonClient(
 
     fun stopSystemAudio(): Boolean = send(JSONObject().put("cmd", "audio_stop"))
 
-    fun startCapture(quality: Int, fps: Int): Boolean {
-        pendingCapture = Pair(quality, fps)
+    fun startCapture(
+        quality: Int,
+        fps: Int,
+        bitrateKbps: Int = 4_000,
+        scalePercent: Int = 100
+    ): Boolean {
+        val options = CaptureOptions(
+            quality = quality.coerceIn(20, 95),
+            fps = fps.coerceIn(1, 30),
+            bitrateKbps = bitrateKbps.coerceIn(300, 20_000),
+            scalePercent = scalePercent.coerceIn(25, 100)
+        )
+        pendingCapture = options
         captureActive = true
-        return send(
-            JSONObject()
-                .put("cmd", "start")
-                .put("quality", quality)
-                .put("fps", fps)
-        ).also { ok ->
+        return send(captureCommand(options)).also { ok ->
             if (!ok) captureActive = false
         }
     }

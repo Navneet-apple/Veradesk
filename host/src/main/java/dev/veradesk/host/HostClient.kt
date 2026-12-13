@@ -49,6 +49,7 @@ class HostClient(
         fun onCamera(bitmap: Bitmap, facing: String)
         fun onAudio(frame: AudioFrame)
         fun onSystemAudio(frame: AudioFrame)
+        fun onTraffic(type: Byte, bytes: Int) {}
         fun onEvent(name: String, data: JSONObject)
         fun onError(message: String)
         fun onClosed(reason: String)
@@ -95,59 +96,106 @@ class HostClient(
 
     private fun doConnect() {
         if (closed) return
-        try {
-            listener.onState(if (params.relay) "Connecting through relay…" else "Connecting…")
-            val sock = if (params.relay) {
-                Relay.connect(
-                    params.relayHost,
-                    params.relayPort,
-                    params.room,
-                    Role.HOST,
-                    params.code
+        val relayAvailable = params.relayHost.isNotBlank() && params.room.length >= 4
+        val directAvailable = params.host.isNotBlank()
+        val attempts = ArrayList<Boolean>()
+        if (params.relay) {
+            if (relayAvailable) attempts.add(true)
+            if (directAvailable) attempts.add(false)
+        } else {
+            if (directAvailable) attempts.add(false)
+            if (relayAvailable) attempts.add(true)
+        }
+        if (attempts.isEmpty()) {
+            listener.onError("Enter a device address, or a relay host and connection ID")
+            listener.onClosed("No connection route")
+            return
+        }
+
+        var lastError: Exception? = null
+        for ((index, useRelay) in attempts.withIndex()) {
+            if (closed) return
+            if (index > 0) {
+                listener.onState(
+                    if (useRelay) "Direct connection failed; trying the relay…"
+                    else "Relay failed; trying the local network…"
                 )
             } else {
-                Socket().apply {
-                    tcpNoDelay = true
-                    connect(InetSocketAddress(params.host, params.port), 12_000)
-                }
+                listener.onState(if (useRelay) "Connecting through relay…" else "Connecting…")
             }
-            sock.tcpNoDelay = true
-            if (closed) {
-                runCatching { sock.close() }
-                return
-            }
-            socket = sock
-
-            listener.onState("Authenticating secure channel…")
-            val secure = SecureChannel(
-                socket = sock,
-                role = Role.HOST,
-                identity = identity,
-                deviceName = Build.MODEL,
-                pairingCode = params.code,
-                pinStore = pairingStore
-            )
-            secure.handshake()
-            if (closed) {
-                runCatching { secure.close() }
-                return
-            }
-            channel = secure
-            running = true
-            SessionLog.log("host", "Paired with ${secure.peer.name} (${secure.peer.fingerprintHex.take(16)}…)")
-            listener.onConnected(secure.peer)
-            listener.onState("Connected")
-
-            readerThread = Thread({ readLoop(secure) }, "veradesk-reader").also { it.start() }
-        } catch (error: Exception) {
-            SessionLog.log("host", "Connection failed: ${error.message}")
-            running = false
-            closeSocket()
-            if (!closed) {
-                listener.onError(error.message ?: "Connection failed")
-                listener.onClosed(error.message ?: "Connection failed")
+            try {
+                if (connectOnce(useRelay)) return
+                lastError = IllegalStateException("Connection closed during setup")
+            } catch (error: Exception) {
+                lastError = error
+                SessionLog.log(
+                    "host",
+                    "${if (useRelay) "Relay" else "Direct"} connection failed: ${error.message}"
+                )
+                running = false
+                closeSocket()
             }
         }
+        if (!closed) {
+            val message = lastError?.message ?: "Connection failed"
+            listener.onError(message)
+            listener.onClosed(message)
+        }
+    }
+
+    private fun connectOnce(useRelay: Boolean): Boolean {
+        val sock = if (useRelay) {
+            Relay.connect(
+                params.relayHost,
+                params.relayPort,
+                params.room,
+                Role.HOST,
+                params.code
+            )
+        } else {
+            Socket().apply {
+                tcpNoDelay = true
+                connect(InetSocketAddress(params.host, params.port), 12_000)
+            }
+        }
+        sock.tcpNoDelay = true
+        if (closed) {
+            runCatching { sock.close() }
+            return false
+        }
+        socket = sock
+
+        listener.onState("Authenticating secure channel…")
+        val secure = SecureChannel(
+            socket = sock,
+            role = Role.HOST,
+            identity = identity,
+            deviceName = Build.MODEL,
+            pairingCode = params.code,
+            pinStore = pairingStore
+        )
+        try {
+            secure.handshake()
+        } catch (error: Exception) {
+            runCatching { secure.close() }
+            throw error
+        }
+        if (closed) {
+            runCatching { secure.close() }
+            return false
+        }
+        channel = secure
+        running = true
+        SessionLog.log(
+            "host",
+            "Paired with ${secure.peer.name} (${secure.peer.fingerprintHex.take(16)}…) via " +
+                (if (useRelay) "relay" else "LAN")
+        )
+        listener.onConnected(secure.peer)
+        listener.onState("Connected")
+
+        readerThread = Thread({ readLoop(secure) }, "veradesk-reader").also { it.start() }
+        return true
     }
 
     private fun readLoop(secure: SecureChannel) {
@@ -156,15 +204,28 @@ class HostClient(
                 val frame = secure.receive()
                 when (frame.type) {
                     WireType.JSON -> handleJson(frame.payload)
-                    WireType.SCREEN -> queueScreen(Frames.unpackScreen(frame.payload))
+                    WireType.SCREEN -> {
+                        listener.onTraffic(frame.type, frame.payload.size)
+                        queueScreen(Frames.unpackScreen(frame.payload))
+                    }
                     WireType.CAMERA -> {
+                        listener.onTraffic(frame.type, frame.payload.size)
                         val camera = Frames.unpackCamera(frame.payload)
                         val bitmap = decode(camera.jpeg) ?: continue
                         listener.onCamera(bitmap, camera.facing)
                     }
-                    WireType.VIDEO -> videoDecoder.onVideo(Frames.unpackVideo(frame.payload))
-                    WireType.AUDIO -> listener.onAudio(Frames.unpackAudio(frame.payload))
-                    WireType.SYSTEM_AUDIO -> listener.onSystemAudio(Frames.unpackAudio(frame.payload))
+                    WireType.VIDEO -> {
+                        listener.onTraffic(frame.type, frame.payload.size)
+                        videoDecoder.onVideo(Frames.unpackVideo(frame.payload))
+                    }
+                    WireType.AUDIO -> {
+                        listener.onTraffic(frame.type, frame.payload.size)
+                        listener.onAudio(Frames.unpackAudio(frame.payload))
+                    }
+                    WireType.SYSTEM_AUDIO -> {
+                        listener.onTraffic(frame.type, frame.payload.size)
+                        listener.onSystemAudio(Frames.unpackAudio(frame.payload))
+                    }
                 }
             }
         } catch (eof: EOFException) {
@@ -195,6 +256,12 @@ class HostClient(
             SessionLog.log("host", "Remote error: $text")
             listener.onError(text)
             return
+        }
+        if (name == "pong") {
+            val sent = data.optLong("time", 0L)
+            if (sent > 0L) {
+                data.put("rtt", (System.currentTimeMillis() - sent).coerceAtLeast(0L))
+            }
         }
         listener.onEvent(name, data)
     }
@@ -243,12 +310,31 @@ class HostClient(
         return bitmap
     }
 
-    fun startScreen(quality: Int = 55, maxFps: Int = 24) = send(
-        Frames.command(
-            Cmd.SCREEN_START,
-            JSONObject().put("quality", quality).put("maxFps", maxFps)
-        )
-    )
+    fun startScreen(
+        quality: Int = 55,
+        maxFps: Int = 24,
+        bitrateKbps: Int = 4_000,
+        scalePercent: Int = 100
+    ) = send(Frames.command(Cmd.SCREEN_START, screenOptions(quality, maxFps, bitrateKbps, scalePercent)))
+
+    fun configureScreen(
+        quality: Int,
+        maxFps: Int,
+        bitrateKbps: Int,
+        scalePercent: Int
+    ) = send(Frames.command(Cmd.SCREEN_CONFIG, screenOptions(quality, maxFps, bitrateKbps, scalePercent)))
+
+    private fun screenOptions(
+        quality: Int,
+        maxFps: Int,
+        bitrateKbps: Int,
+        scalePercent: Int
+    ): JSONObject = JSONObject()
+        .put("quality", quality.coerceIn(20, 95))
+        .put("maxFps", maxFps.coerceIn(1, 30))
+        .put("bitrate", bitrateKbps.coerceIn(300, 20_000))
+        .put("scale", scalePercent.coerceIn(25, 100))
+
     fun stopScreen() = send(Frames.command(Cmd.SCREEN_STOP))
     fun setSystemAudio(enabled: Boolean) = send(
         Frames.command(if (enabled) Cmd.SCREEN_AUDIO_START else Cmd.SCREEN_AUDIO_STOP)
@@ -275,13 +361,25 @@ class HostClient(
     fun getClipboard() = send(Frames.command(Cmd.CLIPBOARD_GET))
     fun setClipboard(value: String) = send(Frames.command(Cmd.CLIPBOARD_SET, JSONObject().put("text", value)))
     fun system(action: String) = send(Frames.command(Cmd.SYSTEM, JSONObject().put("action", action)))
+    fun terminalOpen(cols: Int = 120, rows: Int = 40) = send(
+        Frames.command(Cmd.TERMINAL_OPEN, JSONObject().put("cols", cols).put("rows", rows))
+    )
+    fun terminalInput(text: String) = send(
+        Frames.command(Cmd.TERMINAL_INPUT, JSONObject().put("text", text))
+    )
+    fun terminalResize(cols: Int, rows: Int) = send(
+        Frames.command(Cmd.TERMINAL_RESIZE, JSONObject().put("cols", cols).put("rows", rows))
+    )
+    fun terminalClose() = send(Frames.command(Cmd.TERMINAL_CLOSE))
     fun wake() = send(Frames.command(Cmd.WAKE_DEVICE))
     fun setDisplayPower(on: Boolean) = send(
         Frames.command(Cmd.SET_DISPLAY_POWER, JSONObject().put("on", on))
     )
     fun requestKeyframe() = send(Frames.command(Cmd.REQUEST_KEYFRAME))
     fun forceCompatCapture() = send(Frames.command(Cmd.SCREEN_COMPAT))
-    fun ping() = send(Frames.command(Cmd.PING))
+    fun ping() = send(
+        Frames.command(Cmd.PING, JSONObject().put("time", System.currentTimeMillis()))
+    )
 
     private fun send(payload: ByteArray) {
         if (closed) return

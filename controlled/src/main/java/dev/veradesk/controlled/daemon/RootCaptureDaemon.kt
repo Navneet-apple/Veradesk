@@ -234,7 +234,9 @@ private class DaemonServer(
             "start" -> {
                 capture.start(
                     quality = command.optInt("quality", 55),
-                    maxFps = command.optInt("fps", 24)
+                    maxFps = command.optInt("fps", 24),
+                    bitrateKbps = command.optInt("bitrate", 4_000),
+                    scalePercent = command.optInt("scale", 100)
                 )
                 // A newly connected host needs SPS/PPS and a decodable key frame.
                 capture.requestKeyFrame()
@@ -338,6 +340,8 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private var displayHandle: DaemonDisplay.DisplayHandle? = null
     private var quality = 55
     private var maxFps = 24
+    private var bitrateKbps = 4_000
+    private var scalePercent = 100
     @Volatile
     private var keyFrameRequested = false
     private var screenWidth = 1080
@@ -376,10 +380,17 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private val display = DaemonDisplay()
     private val audio = DaemonAudio { payload -> connection.systemAudio(payload) }
 
-    fun start(quality: Int, maxFps: Int) {
-        if (running.get()) return
-        this.quality = quality.coerceIn(20, 90)
+    fun start(
+        quality: Int,
+        maxFps: Int,
+        bitrateKbps: Int = 4_000,
+        scalePercent: Int = 100
+    ) {
+        if (running.get()) teardownCaptureOnly()
+        this.quality = quality.coerceIn(20, 95)
         this.maxFps = maxFps.coerceIn(1, 30)
+        this.bitrateKbps = bitrateKbps.coerceIn(300, 20_000)
+        this.scalePercent = scalePercent.coerceIn(25, 100)
         startedAt = SystemClock.elapsedRealtime()
         encodedFrames = 0
         switchedToScreencap = false
@@ -390,7 +401,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         scaleCaptureSize()
 
         val h264 = runCatching {
-            H264Encoder(captureWidth, captureHeight, this.maxFps) { data, keyFrame, config ->
+            H264Encoder(captureWidth, captureHeight, this.maxFps, this.bitrateKbps) { data, keyFrame, config ->
                 if (!config) {
                     encodedFrames++
                     if (data.size > largestEncodedChunk) largestEncodedChunk = data.size
@@ -465,9 +476,13 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         }
     }
 
+    private fun targetLongEdge(): Int =
+        (CAPTURE_LONG_EDGE * (scalePercent / 100f)).toInt().coerceAtLeast(240)
+
     private fun scaleCaptureSize() {
         val longEdge = max(screenWidth, screenHeight)
-        val scale = if (longEdge > CAPTURE_LONG_EDGE) CAPTURE_LONG_EDGE.toFloat() / longEdge else 1f
+        val target = targetLongEdge()
+        val scale = if (longEdge > target) target.toFloat() / longEdge else 1f
         captureWidth = (screenWidth * scale).toInt().coerceAtLeast(2)
         captureHeight = (screenHeight * scale).toInt().coerceAtLeast(2)
         // MediaCodec requires even dimensions for many codecs.
@@ -660,7 +675,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         return try {
             val longEdge = max(screenWidth, screenHeight)
             val options = BitmapFactory.Options().apply {
-                inSampleSize = if (longEdge > CAPTURE_LONG_EDGE * 2) 2 else 1
+                inSampleSize = if (longEdge > targetLongEdge() * 2) 2 else 1
             }
             val bitmap = BitmapFactory.decodeStream(process.inputStream, null, options)
             process.waitFor()
@@ -682,8 +697,9 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     }
 
     private fun scaleForCapture(bitmap: Bitmap): Bitmap {
-        if (bitmap.width <= CAPTURE_LONG_EDGE && bitmap.height <= CAPTURE_LONG_EDGE) return bitmap
-        val scale = CAPTURE_LONG_EDGE.toFloat() / max(bitmap.width, bitmap.height)
+        val target = targetLongEdge()
+        if (bitmap.width <= target && bitmap.height <= target) return bitmap
+        val scale = target.toFloat() / max(bitmap.width, bitmap.height)
         val width = (bitmap.width * scale).toInt().coerceAtLeast(2)
         val height = (bitmap.height * scale).toInt().coerceAtLeast(2)
         return Bitmap.createScaledBitmap(bitmap, width, height, true)
@@ -812,6 +828,19 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         }.getOrDefault(false)
     }
 
+    /** Stops capture for a live reconfigure without touching audio or display power. */
+    private fun teardownCaptureOnly() {
+        running.set(false)
+        switchedToScreencap = true
+        thread?.interrupt()
+        thread = null
+        runCatching { displayHandle?.release() }
+        displayHandle = null
+        runCatching { encoder?.release() }
+        encoder = null
+        SystemClock.sleep(120)
+    }
+
     fun stop() {
         shutdown()
     }
@@ -848,6 +877,7 @@ private class H264Encoder(
     private val width: Int,
     private val height: Int,
     frameRate: Int,
+    bitrateKbps: Int,
     private val onChunk: (data: ByteArray, keyFrame: Boolean, config: Boolean) -> Unit
 ) {
 
@@ -862,7 +892,8 @@ private class H264Encoder(
 
     init {
         codec = MediaCodec.createEncoderByType(MIME_TYPE)
-        val bitRate = (width.toDouble() * height * frameRate * BIT_RATE_FACTOR)
+        val automatic = width.toDouble() * height * frameRate * BIT_RATE_FACTOR
+        val bitRate = (if (bitrateKbps > 0) bitrateKbps * 1_000.0 else automatic)
             .coerceIn(MIN_BIT_RATE, MAX_BIT_RATE)
             .toInt()
         val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
@@ -975,8 +1006,8 @@ private class H264Encoder(
     private companion object {
         const val MIME_TYPE = "video/avc"
         const val BIT_RATE_FACTOR = 0.20
-        const val MIN_BIT_RATE = 1_000_000.0
-        const val MAX_BIT_RATE = 4_000_000.0
+        const val MIN_BIT_RATE = 300_000.0
+        const val MAX_BIT_RATE = 20_000_000.0
     }
 }
 
