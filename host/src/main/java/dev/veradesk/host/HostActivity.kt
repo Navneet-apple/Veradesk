@@ -1,6 +1,7 @@
 package dev.veradesk.host
 
 import android.Manifest
+import android.app.AlertDialog
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -36,6 +37,7 @@ class HostActivity : AppCompatActivity() {
     private lateinit var etHost: EditText
     private lateinit var etPort: EditText
     private lateinit var etCode: EditText
+    private lateinit var etRemoteId: EditText
     private lateinit var cbRemember: MaterialSwitch
     private lateinit var cbRelay: MaterialSwitch
     private lateinit var relayGroup: View
@@ -89,6 +91,7 @@ class HostActivity : AppCompatActivity() {
         etHost = findViewById(R.id.etHost)
         etPort = findViewById(R.id.etPort)
         etCode = findViewById(R.id.etCode)
+        etRemoteId = findViewById(R.id.etRemoteId)
         cbRemember = findViewById(R.id.cbRemember)
         cbRelay = findViewById(R.id.cbRelay)
         relayGroup = findViewById(R.id.relayGroup)
@@ -112,6 +115,7 @@ class HostActivity : AppCompatActivity() {
         }
 
         etHost.setText(if (prefs.remember) prefs.host else "")
+        etRemoteId.setText(if (prefs.remember) prefs.room else "")
         etPort.setText(prefs.port.toString())
         etCode.setText(if (prefs.remember) prefs.code else "")
         installCodeFormatter()
@@ -128,6 +132,7 @@ class HostActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnPasteInvite).setOnClickListener { pasteInvite() }
         findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener { scanInvite() }
         findViewById<MaterialButton>(R.id.btnConnect).setOnClickListener { connect() }
+        findViewById<MaterialButton>(R.id.btnConnectId).setOnClickListener { connectById() }
         findViewById<MaterialButton>(R.id.btnSavedConnect).setOnClickListener { connectSaved() }
         findViewById<MaterialButton>(R.id.btnForget).setOnClickListener {
             PairingStore(this, Role.HOST).clearPeerPin()
@@ -176,11 +181,12 @@ class HostActivity : AppCompatActivity() {
     }
 
     private fun renderSavedDevice() {
-        val hasSaved = prefs.remember && prefs.host.isNotBlank() && prefs.code.isNotBlank()
+        val relay = prefs.useRelay
+        val hasSaved = prefs.remember && prefs.code.isNotBlank() &&
+            (prefs.host.isNotBlank() || (relay && prefs.relayHost.isNotBlank() && prefs.room.isNotBlank()))
         cardSavedDevice.visibility = if (hasSaved) View.VISIBLE else View.GONE
         if (!hasSaved) return
-        val relay = prefs.relayHost.isNotBlank() && prefs.room.isNotBlank()
-        tvSavedName.text = if (relay) "Relay room ${prefs.room}" else prefs.host
+        tvSavedName.text = if (relay) "Device ID ${prefs.room}" else prefs.host
         tvSavedEndpoint.text = if (relay) {
             "${prefs.relayHost}:${prefs.relayPort} · ${prefs.code.chunked(4).joinToString(" ")}"
         } else {
@@ -192,10 +198,11 @@ class HostActivity : AppCompatActivity() {
         etHost.setText(prefs.host)
         etPort.setText(prefs.port.toString())
         etCode.setText(prefs.code)
-        cbRelay.isChecked = prefs.relayHost.isNotBlank() && prefs.room.isNotBlank()
+        cbRelay.isChecked = prefs.useRelay
         etRelayHost.setText(prefs.relayHost)
         etRelayPort.setText(prefs.relayPort.toString())
         etRoom.setText(prefs.room)
+        etRemoteId.setText(prefs.room)
         connect()
     }
 
@@ -254,6 +261,7 @@ class HostActivity : AppCompatActivity() {
             etRelayHost.setText(invite.relayHost)
             etRelayPort.setText(invite.relayPort.toString())
             etRoom.setText(invite.room)
+            etRemoteId.setText(invite.room)
         }
         val ready = if (invite.relay) {
             invite.relayHost.isNotEmpty() && invite.room.length >= 4
@@ -269,9 +277,77 @@ class HostActivity : AppCompatActivity() {
         }
     }
 
+    private fun connectById(codeOverride: String? = null) {
+        val id = etRemoteId.text.toString()
+            .filterNot { it.isWhitespace() }
+            .uppercase()
+        if (id.length !in 4..16) {
+            snack("Enter the device ID shown on the controlled device")
+            return
+        }
+        val relayHost = etRelayHost.text.toString().trim()
+            .ifBlank { prefs.relayHost }
+            .ifBlank { BuildConfig.RELAY_HOST }
+        if (relayHost.isEmpty()) {
+            snack("Set a relay server under Advanced to connect by ID")
+            return
+        }
+        val relayPort = etRelayPort.text.toString().trim().toIntOrNull()
+            ?: prefs.relayPort
+            .takeIf { it in 1..65535 }
+            ?: BuildConfig.RELAY_PORT
+        val typedCode = etCode.text.toString()
+            .filterNot { it.isWhitespace() }
+            .uppercase()
+        val sameDevice = prefs.room.equals(id, ignoreCase = true)
+        val code = codeOverride ?: typedCode.takeIf { sameDevice }.orEmpty()
+        if (code.length < 8) {
+            promptDevicePassword(id, relayHost, relayPort)
+            return
+        }
+        etCode.setText(code)
+        etRoom.setText(id)
+        etRemoteId.setText(id)
+        if (etHost.text.toString().trim().startsWith("VD1:", ignoreCase = true)) {
+            etHost.setText("")
+        }
+        etRelayHost.setText(relayHost)
+        etRelayPort.setText(relayPort.toString())
+        cbRelay.isChecked = true
+        prefs.room = id
+        connect()
+    }
+
+    private fun promptDevicePassword(id: String, relayHost: String, relayPort: Int) {
+        val input = EditText(this).apply {
+            hint = "Device password"
+            inputType = android.text.InputType.TYPE_CLASS_TEXT or
+                android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            setText(prefs.code)
+            setPadding(56, 32, 56, 8)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Password for $id")
+            .setMessage("Enter the pairing password shown on the controlled device.")
+            .setView(input)
+            .setPositiveButton("Connect") { _, _ ->
+                val code = PairingInvite.normalizeCode(input.text.toString())
+                if (code.length < 8) {
+                    snack("Password must be at least 8 characters")
+                } else {
+                    connectById(code)
+                }
+            }
+            .setNegativeButton("Cancel", null)
+            .show()
+    }
+
     private fun connect() {
-        val typedInvite = PairingInvite.decode(etHost.text.toString().trim())
-            ?: PairingInvite.decode(etCode.text.toString().trim())
+        val typedInvite = listOf(
+            etHost.text.toString().trim(),
+            etCode.text.toString().trim()
+        ).firstOrNull { it.startsWith("VD1:", ignoreCase = true) }
+            ?.let { PairingInvite.decode(it) }
         if (typedInvite != null) {
             tvStatus.text = "Invite detected. Connecting…"
             applyInvite(typedInvite)
@@ -289,10 +365,11 @@ class HostActivity : AppCompatActivity() {
             snack("Enter the controlled device address")
             return
         }
-        if (port == null || port !in 1..65535) {
+        if (!relay && (port == null || port !in 1..65535)) {
             snack("Enter a valid port")
             return
         }
+        val directPort = port ?: 45871
         if (code.length < 8) {
             snack("Enter the pairing code shown on the controlled device")
             return
@@ -315,11 +392,12 @@ class HostActivity : AppCompatActivity() {
         prefs.remember = cbRemember.isChecked
         if (cbRemember.isChecked) {
             prefs.host = host
-            prefs.port = port
+            prefs.port = directPort
             prefs.code = code
             prefs.relayHost = relayHost
             prefs.relayPort = relayPort ?: 45870
             prefs.room = room
+            prefs.useRelay = relay
         } else {
             prefs.clearConnection()
         }
@@ -330,7 +408,7 @@ class HostActivity : AppCompatActivity() {
             Intent(this, SessionActivity::class.java).apply {
                 putExtra(SessionActivity.EXTRA_RELAY, relay)
                 putExtra(SessionActivity.EXTRA_HOST, host)
-                putExtra(SessionActivity.EXTRA_PORT, port)
+                putExtra(SessionActivity.EXTRA_PORT, directPort)
                 putExtra(SessionActivity.EXTRA_CODE, code)
                 putExtra(SessionActivity.EXTRA_RELAY_HOST, relayHost)
                 putExtra(SessionActivity.EXTRA_RELAY_PORT, relayPort ?: 45870)

@@ -383,7 +383,7 @@ class ControlService : Service() {
                     val socket = Relay.connect(
                         prefs.relayHost,
                         prefs.relayPort,
-                        pairing.relayRoom,
+                        pairing.deviceId,
                         Role.CONTROLLED,
                         pairing.pairingCode,
                         30_000,

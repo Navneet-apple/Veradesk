@@ -36,12 +36,33 @@ The client sends one LF-terminated line:
 VDRELAY/1 <ROOM> <host|controlled> <token>\n
 ```
 
-- `ROOM` is 4-16 uppercase letters/digits.
+- `ROOM` is 4-16 uppercase letters/digits. For one-ID connections the
+  controlled device uses its stable nine-digit `DEVICE_ID` as the room.
 - `token` is 32 lowercase hex characters derived from the room and pairing code.
 - The relay replies `OK\n` when both peers are present, or `ERR <reason>\n`.
 
 After `OK`, the relay is a blind byte pipe. The Veradesk secure channel performs
 its own handshake and encryption.
+
+## One-ID connections
+
+The device ID is the relay room, so no separate registry is needed. Build both
+APKs with the same relay endpoint:
+
+```bash
+VERADESK_RELAY_HOST=relay.example.com VERADESK_RELAY_PORT=45870 \
+  ./gradlew :host:assembleDebug :controlled:assembleDebug
+```
+
+The controlled device then keeps an outbound connection to the relay while its
+agent runs. A host enters the ID plus password and reaches it from any network.
+
+### Docker
+
+```bash
+docker build -t veradesk-relay .
+docker run -d --name veradesk-relay -p 45870:45870 veradesk-relay
+```
 
 ## Deploy notes
 

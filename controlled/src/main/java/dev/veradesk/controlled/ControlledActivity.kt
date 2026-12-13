@@ -92,6 +92,8 @@ class ControlledActivity : AppCompatActivity() {
     private lateinit var tvCaptureMode: TextView
     private lateinit var btnStartStop: MaterialButton
     private lateinit var btnDisconnectHost: MaterialButton
+    private lateinit var tvDeviceId: TextView
+    private lateinit var tvSetupDeviceId: TextView
     private lateinit var tvQuickCode: TextView
     private lateinit var tvEndpoint: TextView
 
@@ -270,6 +272,8 @@ class ControlledActivity : AppCompatActivity() {
         tvCaptureMode = findViewById(R.id.tvCaptureMode)
         btnStartStop = findViewById(R.id.btnStartStop)
         btnDisconnectHost = findViewById(R.id.btnDisconnectHost)
+        tvDeviceId = findViewById(R.id.tvDeviceId)
+        tvSetupDeviceId = findViewById(R.id.tvSetupDeviceId)
         tvQuickCode = findViewById(R.id.tvQuickCode)
         tvEndpoint = findViewById(R.id.tvEndpoint)
 
@@ -305,7 +309,7 @@ class ControlledActivity : AppCompatActivity() {
     private fun bindStepTwo() {
         etRelayHost.setText(prefs.relayHost)
         etRelayPort.setText(prefs.relayPort.toString())
-        tvRoom.text = pairing.relayRoom
+        tvRoom.text = pairing.deviceId
         switchAutostart.isChecked = prefs.autoStartOnBoot
 
         toggleNetwork.addOnButtonCheckedListener { _, checkedId, isChecked ->
@@ -321,8 +325,10 @@ class ControlledActivity : AppCompatActivity() {
         tvLanInfo.text = "LAN · ${localAddress()}:${ControlledPrefs.SERVER_PORT}"
 
         findViewById<MaterialButton>(R.id.btnRegenRoom).setOnClickListener {
-            pairing.relayRoom = PairingStore.newCode(8)
-            tvRoom.text = pairing.relayRoom
+            pairing.deviceId = PairingStore.newDeviceId()
+            tvRoom.text = pairing.deviceId
+            tvDeviceId.text = prettyDeviceId(pairing.deviceId)
+            ControlService.reload(this)
         }
         switchAutostart.setOnCheckedChangeListener { _, checked -> prefs.autoStartOnBoot = checked }
         btnStartAgentContinue.setOnClickListener { startAgentAndContinue() }
@@ -381,6 +387,9 @@ class ControlledActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnCopyCode).setOnClickListener {
             copyText("Pairing code", prettyCode(pairing.pairingCode))
         }
+        findViewById<MaterialButton>(R.id.btnCopyId).setOnClickListener {
+            copyText("Device ID", prettyDeviceId(pairing.deviceId))
+        }
         val showQr = View.OnClickListener { showQrDialog() }
         findViewById<MaterialButton>(R.id.btnShowQr).setOnClickListener(showQr)
 
@@ -414,7 +423,7 @@ class ControlledActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnForgetHelpers).setOnClickListener {
             pairing.resetPairings()
             tvCode.text = prettyCode(pairing.pairingCode)
-            tvRoom.text = pairing.relayRoom
+            tvRoom.text = pairing.deviceId
             Snackbar.make(rootContainer, "Remembered helpers cleared", Snackbar.LENGTH_SHORT).show()
         }
         findViewById<MaterialButton>(R.id.btnReopenWizard).setOnClickListener {
@@ -567,8 +576,10 @@ class ControlledActivity : AppCompatActivity() {
         setupContainer.visibility = View.GONE
         dashboardContainer.visibility = View.VISIBLE
         tvCode.text = prettyCode(pairing.pairingCode)
+        tvSetupDeviceId.text = prettyDeviceId(pairing.deviceId)
+        tvDeviceId.text = prettyDeviceId(pairing.deviceId)
         tvQuickCode.text = prettyCode(pairing.pairingCode)
-        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · ID ${pairing.deviceId}"
         refreshLiveState()
         Thread {
             val installed = runCatching { provisioner.isBootScriptInstalled() }.getOrDefault(false)
@@ -635,8 +646,9 @@ class ControlledActivity : AppCompatActivity() {
             running -> "Capture: MediaProjection fallback"
             else -> "Capture: idle"
         }
+        tvDeviceId.text = prettyDeviceId(pairing.deviceId)
         tvQuickCode.text = prettyCode(pairing.pairingCode)
-        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · ID ${pairing.deviceId}"
 
         if (!provisioning) {
             when {
@@ -810,7 +822,7 @@ class ControlledActivity : AppCompatActivity() {
         prefs.relayHost = etRelayHost.text.toString().trim()
         prefs.relayPort = etRelayPort.text.toString().trim().toIntOrNull() ?: ControlledPrefs.DEFAULT_RELAY_PORT
         prefs.autoStartOnBoot = switchAutostart.isChecked
-        pairing.relayRoom = tvRoom.text.toString().trim().ifBlank { pairing.relayRoom }
+        pairing.deviceId = tvRoom.text.toString().trim().ifBlank { pairing.deviceId }
 
         if (prefs.autoStartOnBoot && prefs.useRoot && RootManager.authorized) {
             Thread { provisioner.installBootScript() }.start()
@@ -823,9 +835,11 @@ class ControlledActivity : AppCompatActivity() {
     private fun renderPairingCard() {
         val invite = buildInvite()
         tvCode.text = prettyCode(pairing.pairingCode)
+        tvSetupDeviceId.text = prettyDeviceId(pairing.deviceId)
+        tvDeviceId.text = prettyDeviceId(pairing.deviceId)
         tvQuickCode.text = prettyCode(pairing.pairingCode)
         qrImage.setImageBitmap(generateQr(invite))
-        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · room ${pairing.relayRoom}"
+        tvEndpoint.text = "${localAddress()}:${ControlledPrefs.SERVER_PORT} · ID ${pairing.deviceId}"
     }
 
     private fun generateQr(content: String): Bitmap {
@@ -1052,7 +1066,7 @@ class ControlledActivity : AppCompatActivity() {
             relay = relay,
             relayHost = if (relay) prefs.relayHost else "",
             relayPort = prefs.relayPort,
-            room = if (relay) pairing.relayRoom else ""
+            room = if (relay) pairing.deviceId else ""
         )
     }
 
@@ -1074,6 +1088,8 @@ class ControlledActivity : AppCompatActivity() {
     }
 
     private fun prettyCode(code: String): String = code.chunked(4).joinToString(" ")
+
+    private fun prettyDeviceId(id: String): String = id.chunked(3).joinToString(" ")
 
     private fun localAddress(): String {
         return runCatching {

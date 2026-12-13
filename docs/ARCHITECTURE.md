@@ -32,7 +32,11 @@ Host                         Relay (optional)                Controlled
 ```
 
 For relay mode both apps dial the relay. The controlled app reconnects to the
-relay while the service is running and no session is active.
+relay while the service is running and no session is active. The relay room is
+the controlled device's stable nine-digit **Device ID**, so a host needs only
+that ID plus the password; it does not need the LAN address. Build-time
+`VERADESK_RELAY_HOST` / `VERADESK_RELAY_PORT` values (or the manual relay fields)
+determine which relay both apps join.
 
 ## Core protocol
 

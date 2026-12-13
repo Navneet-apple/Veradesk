@@ -72,9 +72,10 @@ in the current development environment.
 3. If the device is not rooted, accept Android's screen-capture confirmation
    instead. This is the only system dialog Android allows for non-root capture
    and it lasts for the current service session.
-4. In **Step 3**, tap **Copy connection invite** (or **Share invite…**) and send
-   it to the helper. It contains the LAN address, port, pairing code and relay
-   settings.
+4. Share the **Device ID** shown in the dashboard (or on the setup screen) and
+   the **password** printed under it. The ID is stable; the password can be
+   rotated at any time. You can also tap **Copy Invite** to send a LAN/relay
+   ticket instead.
 
 On rooted devices screen capture does not use MediaProjection, so no per-session
 screen dialog appears. The ongoing foreground notification stays visible and
@@ -85,11 +86,13 @@ force that pipeline.
 ### Host device
 
 1. Install and open `host-debug.apk`.
-2. Tap **Paste invite from clipboard** and the host fills everything in and
-   connects automatically. You can also tap **Search on this Wi-Fi**, select
-   the controlled device, enter the pairing code and tap **Connect**.
-3. For different networks, enable **Both devices are on different networks
-   (use relay)** and enter the relay host/port, room and pairing code.
+2. Enter the controlled device's **Remote ID** and tap **Connect**. On the first
+   connection the app asks for the device password, then connects through the
+   relay automatically from any network.
+3. On the same Wi-Fi you can instead tap **Search** under Nearby devices, or
+   **Paste invite** / **Scan QR** for a one-tap LAN or relay ticket.
+4. If no relay is built into the app, open **Advanced · Connect by address**
+   once, set the relay host/port, and future ID connections reuse it.
 
 The first successful connection pins the controlled device identity. If the
 controlled app is reinstalled, its identity changes; use **Forget pinned
@@ -102,6 +105,22 @@ Run a relay on any host reachable by both devices:
 ```bash
 VDRELAY_PORT=45870 node relay/server.js
 ```
+
+### One-ID (anywhere) setup
+
+The controlled device's **Device ID** is also its relay room, so no separate
+directory service is needed. Point both APKs at the same relay at build time:
+
+```bash
+VERADESK_RELAY_HOST=relay.example.com VERADESK_RELAY_PORT=45870 \
+  ./gradlew :host:assembleDebug :controlled:assembleDebug
+```
+
+or set `veradeskRelayHost` / `veradeskRelayPort` in `gradle.properties`. The
+controlled app then keeps an outbound relay connection while it runs, and a host
+can connect with just the ID plus the password from anywhere. Without a built-in
+relay, set the relay host once in the controlled setup wizard and once in the
+host's Advanced section.
 
 The relay is stateless and does not need TLS: Veradesk's ECDH/AES-GCM channel is
 end-to-end encrypted inside the relayed stream. It only learns ephemeral

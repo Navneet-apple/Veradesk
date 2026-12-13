@@ -9,15 +9,16 @@ class ControlledPrefs(context: Context) {
         .getSharedPreferences("veradesk.controlled", Context.MODE_PRIVATE)
 
     var relayEnabled: Boolean
-        get() = prefs.getBoolean("relay_enabled", false)
+        get() = prefs.getBoolean("relay_enabled", BuildConfig.RELAY_HOST.isNotBlank())
         set(value) = prefs.edit().putBoolean("relay_enabled", value).apply()
 
     var relayHost: String
-        get() = prefs.getString("relay_host", "") ?: ""
+        get() = prefs.getString("relay_host", null)
+            ?: BuildConfig.RELAY_HOST
         set(value) = prefs.edit().putString("relay_host", value).apply()
 
     var relayPort: Int
-        get() = prefs.getInt("relay_port", DEFAULT_RELAY_PORT)
+        get() = prefs.getInt("relay_port", BuildConfig.RELAY_PORT)
         set(value) = prefs.edit().putInt("relay_port", value).apply()
 
     var deviceName: String

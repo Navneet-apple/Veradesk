@@ -22,7 +22,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Open Veradesk Host and scan this QR code or paste the invite. The pairing code is the shared secret."
+            android:text="Share the Device ID and password with the host, or scan/paste the invite. The host connects by ID from any network through the relay."
             android:textColor="@color/vd_text_secondary"
             android:textSize="14sp" />
 
@@ -41,10 +41,37 @@
                 android:scaleType="fitCenter" />
         </com.google.android.material.card.MaterialCardView>
 
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
+            android:text="DEVICE ID"
+            android:textColor="@color/vd_text_secondary"
+            android:textSize="10sp" />
+
+        <TextView
+            android:id="@+id/tvSetupDeviceId"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:fontFamily="monospace"
+            android:letterSpacing="0.16"
+            android:text="000 000 000"
+            android:textColor="@color/vd_text_primary"
+            android:textIsSelectable="true"
+            android:textSize="26sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:text="PASSWORD"
+            android:textColor="@color/vd_text_secondary"
+            android:textSize="10sp" />
+
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginTop="16dp"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 

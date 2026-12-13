@@ -13,6 +13,15 @@ android {
         targetSdk = 34
         versionCode = 1
         versionName = "0.1.0"
+
+        val relayHost = System.getenv("VERADESK_RELAY_HOST")
+            ?: (project.findProperty("veradeskRelayHost") as String?)
+            ?: ""
+        val relayPort = System.getenv("VERADESK_RELAY_PORT")?.toIntOrNull()
+            ?: (project.findProperty("veradeskRelayPort") as String?)?.toIntOrNull()
+            ?: 45870
+        buildConfigField("String", "RELAY_HOST", "\"$relayHost\"")
+        buildConfigField("int", "RELAY_PORT", relayPort.toString())
     }
 
     buildTypes {

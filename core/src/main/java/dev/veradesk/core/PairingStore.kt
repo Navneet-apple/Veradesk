@@ -28,17 +28,43 @@ class PairingStore(context: Context, private val role: Role) : PinStore {
             prefs.edit().putString(KEY_CODE, normalized).apply()
         }
 
-    var relayRoom: String
+    /**
+     * Stable ID shared with a host. The relay room is the ID, so a host only
+     * needs this one value (plus the pairing password) to connect from any
+     * network through the relay.
+     */
+    var deviceId: String
         get() {
-            val existing = prefs.getString(KEY_ROOM, null)
-            if (existing != null) return existing
-            val generated = newCode(8)
-            prefs.edit().putString(KEY_ROOM, generated).apply()
+            val existing = prefs.getString(KEY_DEVICE_ID, null)
+                ?: prefs.getString(KEY_ROOM, null)
+            if (existing != null) {
+                if (prefs.getString(KEY_DEVICE_ID, null) == null) {
+                    prefs.edit().putString(KEY_DEVICE_ID, existing).apply()
+                }
+                return existing
+            }
+            val generated = newDeviceId()
+            persistDeviceId(generated)
             return generated
         }
         set(value) {
-            prefs.edit().putString(KEY_ROOM, value).apply()
+            val normalized = value.filterNot { it.isWhitespace() }.uppercase()
+            persistDeviceId(normalized)
         }
+
+    /** Kept for older callers; both names refer to the same stable ID. */
+    var relayRoom: String
+        get() = deviceId
+        set(value) {
+            deviceId = value
+        }
+
+    private fun persistDeviceId(value: String) {
+        prefs.edit()
+            .putString(KEY_DEVICE_ID, value)
+            .putString(KEY_ROOM, value)
+            .apply()
+    }
 
     private val pinKey: String
         get() = if (role == Role.HOST) KEY_HOST_PIN else KEY_CONTROLLED_PIN
@@ -71,6 +97,7 @@ class PairingStore(context: Context, private val role: Role) : PinStore {
             .remove(KEY_CONTROLLED_PIN)
             .remove(KEY_CODE)
             .remove(KEY_ROOM)
+            .remove(KEY_DEVICE_ID)
             .apply()
     }
 
@@ -81,6 +108,7 @@ class PairingStore(context: Context, private val role: Role) : PinStore {
     companion object {
         private const val KEY_CODE = "pairing_code"
         private const val KEY_ROOM = "relay_room"
+        private const val KEY_DEVICE_ID = "device_id"
         private const val KEY_HOST_PIN = "host_pin"
         private const val KEY_CONTROLLED_PIN = "controlled_pin"
         private const val ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -89,6 +117,14 @@ class PairingStore(context: Context, private val role: Role) : PinStore {
         fun newCode(length: Int = 16): String {
             val sb = StringBuilder(length)
             repeat(length) { sb.append(ALPHABET[random.nextInt(ALPHABET.length)]) }
+            return sb.toString()
+        }
+
+        /** RustDesk-style shareable ID: nine digits, never leading with zero. */
+        fun newDeviceId(): String {
+            val sb = StringBuilder(9)
+            sb.append(1 + random.nextInt(9))
+            repeat(8) { sb.append(random.nextInt(10)) }
             return sb.toString()
         }
 

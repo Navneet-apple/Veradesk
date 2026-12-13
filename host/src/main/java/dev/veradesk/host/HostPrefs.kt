@@ -25,16 +25,21 @@ class HostPrefs(context: Context) {
         set(value) = prefs.edit().putBoolean("remember", value).apply()
 
     var relayHost: String
-        get() = prefs.getString("relay_host", "") ?: ""
+        get() = prefs.getString("relay_host", null)
+            ?: BuildConfig.RELAY_HOST
         set(value) = prefs.edit().putString("relay_host", value).apply()
 
     var relayPort: Int
-        get() = prefs.getInt("relay_port", 45870)
+        get() = prefs.getInt("relay_port", BuildConfig.RELAY_PORT)
         set(value) = prefs.edit().putInt("relay_port", value).apply()
 
     var room: String
         get() = prefs.getString("room", "") ?: ""
         set(value) = prefs.edit().putString("room", value).apply()
+
+    var useRelay: Boolean
+        get() = prefs.getBoolean("use_relay", false)
+        set(value) = prefs.edit().putBoolean("use_relay", value).apply()
 
     var displayName: String
         get() = prefs.getString("display_name", Build.MODEL) ?: Build.MODEL
@@ -46,6 +51,7 @@ class HostPrefs(context: Context) {
             .remove("code")
             .remove("relay_host")
             .remove("room")
+            .remove("use_relay")
             .apply()
     }
 }
