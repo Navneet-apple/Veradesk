@@ -36,6 +36,30 @@
                     android:layout_height="wrap_content"
                     android:text="Re-verify 1-Click Root Access" />
 
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnManualSetup"
+                    style="@style/Veradesk.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Try Manual Setup" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="No root? Step through Android's permission prompts and settings pages one at a time."
+                    android:textColor="@color/vd_text_secondary"
+                    android:textSize="12sp" />
+
+                <com.google.android.material.button.MaterialButton
+                    android:id="@+id/btnRemoveNotifications"
+                    style="@style/Veradesk.Button.Outlined"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="Remove All Notifications" />
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"

@@ -1,6 +1,7 @@
 package dev.veradesk.controlled
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -8,16 +9,20 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
+import android.provider.Settings
 import android.view.View
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
 import android.widget.ViewFlipper
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -104,6 +109,11 @@ class ControlledActivity : AppCompatActivity() {
     private var provisioning = false
     private var consentInFlight = false
 
+    private enum class ManualStep { IDLE, RUNTIME, NOTIFICATION_ACCESS, OVERLAY, BATTERY, SCREEN }
+
+    private var manualStep = ManualStep.IDLE
+    private var manualAwaiting = false
+
     private val logListener: (String) -> Unit = { line ->
         runOnUiThread {
             if (::tvLog.isInitialized) {
@@ -128,7 +138,11 @@ class ControlledActivity : AppCompatActivity() {
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
         updatePermissionSummary()
-        Snackbar.make(rootContainer, "Permission prompts finished", Snackbar.LENGTH_SHORT).show()
+        if (manualStep == ManualStep.RUNTIME) {
+            advanceManualSetup()
+        } else {
+            Snackbar.make(rootContainer, "Permission prompts finished", Snackbar.LENGTH_SHORT).show()
+        }
     }
 
     private val screenConsentLauncher = registerForActivityResult(
@@ -136,7 +150,8 @@ class ControlledActivity : AppCompatActivity() {
     ) { result ->
         consentInFlight = false
         val data = result.data
-        if (result.resultCode == RESULT_OK && data != null) {
+        val granted = result.resultCode == RESULT_OK && data != null
+        if (granted && data != null) {
             ControlService.projection(this, result.resultCode, data)
             Snackbar.make(rootContainer, "Screen sharing allowed", Snackbar.LENGTH_SHORT).show()
         } else {
@@ -146,6 +161,19 @@ class ControlledActivity : AppCompatActivity() {
                 Snackbar.LENGTH_LONG
             ).show()
         }
+        if (manualStep == ManualStep.SCREEN) {
+            if (granted) {
+                advanceManualSetup()
+            } else {
+                finishManualSetup("Manual setup finished without screen access")
+            }
+        }
+    }
+
+    private val manualSettingsLauncher = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        advanceManualSetup()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -357,6 +385,12 @@ class ControlledActivity : AppCompatActivity() {
                 requestStandardPermissions()
                 requestScreenConsent()
             }
+        }
+        findViewById<MaterialButton>(R.id.btnManualSetup).setOnClickListener {
+            startManualSetup()
+        }
+        findViewById<MaterialButton>(R.id.btnRemoveNotifications).setOnClickListener {
+            confirmRemoveAllNotifications()
         }
         switchBootAutostart.setOnCheckedChangeListener { _, checked ->
             prefs.autoStartOnBoot = checked
@@ -714,7 +748,7 @@ class ControlledActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun requestStandardPermissions() {
+    private fun missingRuntimePermissions(): List<String> {
         val wanted = mutableListOf(
             Manifest.permission.CAMERA,
             Manifest.permission.RECORD_AUDIO
@@ -727,9 +761,13 @@ class ControlledActivity : AppCompatActivity() {
         } else {
             wanted += Manifest.permission.READ_EXTERNAL_STORAGE
         }
-        val missing = wanted.filter {
+        return wanted.filter {
             checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED
         }
+    }
+
+    private fun requestStandardPermissions() {
+        val missing = missingRuntimePermissions()
         if (missing.isNotEmpty()) {
             runCatching { permissionLauncher.launch(missing.toTypedArray()) }
         } else {
@@ -738,16 +776,180 @@ class ControlledActivity : AppCompatActivity() {
         updatePermissionSummary()
     }
 
-    private fun requestScreenConsent() {
-        if (consentInFlight) return
+    private fun requestScreenConsent(): Boolean {
+        if (consentInFlight) return false
         consentInFlight = true
         val manager = getSystemService(MediaProjectionManager::class.java)
-        runCatching {
+        val launched = runCatching {
             screenConsentLauncher.launch(manager.createScreenCaptureIntent())
-        }.onFailure {
+        }.isSuccess
+        if (!launched) {
             consentInFlight = false
-            Snackbar.make(rootContainer, "Unable to open screen prompt: ${it.message}", Snackbar.LENGTH_LONG).show()
+            Snackbar.make(rootContainer, "Unable to open screen prompt", Snackbar.LENGTH_LONG).show()
         }
+        return launched
+    }
+
+    /**
+     * Guides a non-root user through the same permissions one at a time. Each
+     * system prompt or settings page resumes the next step when the user
+     * returns, so the whole flow needs a single tap to start.
+     */
+    private fun startManualSetup() {
+        if (provisioning) {
+            Snackbar.make(rootContainer, "Wait for the one-click grant to finish", Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        if (manualStep != ManualStep.IDLE || manualAwaiting) {
+            Snackbar.make(rootContainer, "Manual setup is already running", Snackbar.LENGTH_SHORT).show()
+            return
+        }
+        manualStep = ManualStep.RUNTIME
+        manualAwaiting = false
+        Snackbar.make(
+            rootContainer,
+            "Manual setup: grant each prompt, then return here",
+            Snackbar.LENGTH_LONG
+        ).show()
+        runManualStep()
+    }
+
+    private fun runManualStep() {
+        when (manualStep) {
+            ManualStep.IDLE -> Unit
+            ManualStep.RUNTIME -> {
+                val missing = missingRuntimePermissions()
+                if (missing.isEmpty()) {
+                    manualStep = ManualStep.NOTIFICATION_ACCESS
+                    runManualStep()
+                } else {
+                    manualAwaiting = true
+                    runCatching { permissionLauncher.launch(missing.toTypedArray()) }
+                        .onFailure { failManualSetup("Could not open permission prompts") }
+                }
+            }
+            ManualStep.NOTIFICATION_ACCESS -> {
+                if (VeradeskNotificationListener.isEnabled(this)) {
+                    manualStep = ManualStep.OVERLAY
+                    runManualStep()
+                } else {
+                    manualAwaiting = true
+                    openManualSettings(
+                        Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS),
+                        "notification access"
+                    )
+                }
+            }
+            ManualStep.OVERLAY -> {
+                if (Settings.canDrawOverlays(this)) {
+                    manualStep = ManualStep.BATTERY
+                    runManualStep()
+                } else {
+                    manualAwaiting = true
+                    openManualSettings(
+                        Intent(
+                            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                            Uri.parse("package:$packageName")
+                        ),
+                        "overlay access"
+                    )
+                }
+            }
+            ManualStep.BATTERY -> {
+                val power = getSystemService(PowerManager::class.java)
+                if (power != null && power.isIgnoringBatteryOptimizations(packageName)) {
+                    manualStep = ManualStep.SCREEN
+                    runManualStep()
+                } else {
+                    manualAwaiting = true
+                    openManualSettings(
+                        Intent(
+                            Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                            Uri.parse("package:$packageName")
+                        ),
+                        "battery optimization",
+                        Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                    )
+                }
+            }
+            ManualStep.SCREEN -> {
+                manualAwaiting = true
+                if (!requestScreenConsent()) {
+                    finishManualSetup("Manual setup finished without screen access")
+                }
+            }
+        }
+    }
+
+    private fun openManualSettings(primary: Intent, label: String, fallback: Intent? = null) {
+        val launched = runCatching { manualSettingsLauncher.launch(primary) }.isSuccess ||
+            (fallback != null && runCatching { manualSettingsLauncher.launch(fallback) }.isSuccess)
+        if (!launched) {
+            manualAwaiting = false
+            Snackbar.make(
+                rootContainer,
+                "Could not open $label settings; skipping",
+                Snackbar.LENGTH_SHORT
+            ).show()
+            advanceManualSetup()
+        }
+    }
+
+    private fun advanceManualSetup() {
+        if (manualStep == ManualStep.IDLE) return
+        manualAwaiting = false
+        manualStep = when (manualStep) {
+            ManualStep.RUNTIME -> ManualStep.NOTIFICATION_ACCESS
+            ManualStep.NOTIFICATION_ACCESS -> ManualStep.OVERLAY
+            ManualStep.OVERLAY -> ManualStep.BATTERY
+            ManualStep.BATTERY -> ManualStep.SCREEN
+            ManualStep.SCREEN -> ManualStep.IDLE
+            ManualStep.IDLE -> ManualStep.IDLE
+        }
+        if (manualStep == ManualStep.IDLE) finishManualSetup() else runManualStep()
+    }
+
+    private fun failManualSetup(message: String) {
+        manualAwaiting = false
+        finishManualSetup(message)
+    }
+
+    private fun finishManualSetup(message: String = "Manual setup finished") {
+        manualStep = ManualStep.IDLE
+        manualAwaiting = false
+        updatePermissionSummary()
+        Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
+    }
+
+    private fun confirmRemoveAllNotifications() {
+        AlertDialog.Builder(this)
+            .setTitle("Remove all notifications")
+            .setMessage(
+                "This stops the agent and removes every Veradesk notification. " +
+                    "Screen sharing and remote control will end."
+            )
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Remove") { _, _ -> removeAllNotifications() }
+            .show()
+    }
+
+    private fun removeAllNotifications() {
+        if (ControlService.serviceRunning) ControlService.stop(this)
+        val manager = getSystemService(NotificationManager::class.java)
+        main.postDelayed({
+            if (manager != null) {
+                runCatching { manager.cancelAll() }
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    runCatching {
+                        manager.notificationChannels.forEach { channel ->
+                            manager.deleteNotificationChannel(channel.id)
+                        }
+                    }
+                }
+            }
+            refreshLiveState()
+            Snackbar.make(rootContainer, "All Veradesk notifications removed", Snackbar.LENGTH_LONG).show()
+        }, 600)
     }
 
     private fun updatePermissionSummary() {
