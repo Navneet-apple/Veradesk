@@ -187,6 +187,7 @@ class SessionActivity : AppCompatActivity() {
 
         applyInsets()
         bindSessionControls()
+        setControlsEnabled(false)
 
         val code = intent.getStringExtra(EXTRA_CODE)?.filterNot { it.isWhitespace() }?.uppercase().orEmpty()
         if (code.isEmpty()) {
@@ -973,6 +974,8 @@ class SessionActivity : AppCompatActivity() {
         cancelEdgeDim()
         micAudio.stop()
         systemAudio.stop()
+        systemAudioEnabled = false
+        if (textInputBar.visibility == View.VISIBLE) hideTextBar()
         micWaveView.reset()
         overlayContainer.visibility = View.GONE
         hudPanel.visibility = View.GONE
@@ -992,6 +995,7 @@ class SessionActivity : AppCompatActivity() {
         screenView.clear()
         screenFullView.clear()
         enterImmersive(false)
+        updateAudioUi()
         updateToggleLabels()
     }
 

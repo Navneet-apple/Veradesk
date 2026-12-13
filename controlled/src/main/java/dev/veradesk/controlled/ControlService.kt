@@ -956,6 +956,8 @@ class ControlService : Service() {
                 onSystemAudio = { frame -> sendSystemAudio(frame) },
                 onFailure = { message ->
                     daemonHealthy = false
+                    screenStreaming = false
+                    audioStreaming = false
                     SessionLog.log("daemon", message)
                 }
             ).also { rootDaemon = it }
