@@ -43,8 +43,6 @@
 - **Try Manual Setup** (Permissions tab) steps through the runtime permission
   prompts, notification access, overlay access, battery optimization, and screen
   consent one at a time for devices without root.
-- **Remove All Notifications** stops the agent, cancels its foreground
-  notification, and deletes the notification channel.
 - **Start agent** starts the foreground service and LAN listener.
 - **Stop everything** removes the notification and releases capture.
 - **Copy connection invite** packs the LAN address, port, code and relay

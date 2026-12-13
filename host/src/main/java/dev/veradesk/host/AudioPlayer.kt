@@ -15,6 +15,7 @@ class AudioPlayer(
     private var track: AudioTrack? = null
     private var sampleRate = 0
     private var channels = 0
+    private var gain = 0f
 
     @Synchronized
     fun write(frame: AudioFrame) {
@@ -25,6 +26,10 @@ class AudioPlayer(
             channels = frame.channels.coerceIn(1, 2)
         }
         val current = track ?: createTrack() ?: return
+        if (gain < 1f) {
+            gain = (gain + 0.2f).coerceAtMost(1f)
+            runCatching { current.setVolume(gain) }
+        }
         runCatching { current.write(frame.pcm, 0, frame.pcm.size, AudioTrack.WRITE_BLOCKING) }
     }
 
@@ -66,6 +71,8 @@ class AudioPlayer(
             runCatching { created.release() }
             return null
         }
+        gain = 0f
+        runCatching { created.setVolume(0f) }
         runCatching { created.play() }
             .onFailure { SessionLog.log("audio", "AudioTrack play failed: ${it.message}") }
         SessionLog.log("audio", "Playing ${sampleRate}Hz/${channels}ch")
@@ -75,6 +82,15 @@ class AudioPlayer(
 
     @Synchronized
     fun stop() {
+        val audio = track
+        if (audio != null) {
+            runCatching {
+                for (step in 1..6) {
+                    audio.setVolume(1f - step / 6f)
+                    Thread.sleep(8)
+                }
+            }
+        }
         release()
     }
 

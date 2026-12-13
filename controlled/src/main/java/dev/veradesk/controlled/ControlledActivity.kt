@@ -1,7 +1,6 @@
 package dev.veradesk.controlled
 
 import android.Manifest
-import android.app.NotificationManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -12,6 +11,7 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
@@ -88,6 +88,7 @@ class ControlledActivity : AppCompatActivity() {
     private lateinit var tvHeroDot: TextView
     private lateinit var tvHeroTitle: TextView
     private lateinit var tvHeroSubtitle: TextView
+    private lateinit var tvActiveStreams: TextView
     private lateinit var tvCaptureMode: TextView
     private lateinit var btnStartStop: MaterialButton
     private lateinit var btnDisconnectHost: MaterialButton
@@ -105,6 +106,7 @@ class ControlledActivity : AppCompatActivity() {
     private lateinit var provisioner: RootProvisioner
 
     private val main = Handler(Looper.getMainLooper())
+    private val capabilityBadges = LinkedHashMap<String, TextView>()
     private var currentStep = 0
     private var provisioning = false
     private var consentInFlight = false
@@ -264,6 +266,7 @@ class ControlledActivity : AppCompatActivity() {
         tvHeroDot = findViewById(R.id.tvHeroDot)
         tvHeroTitle = findViewById(R.id.tvHeroTitle)
         tvHeroSubtitle = findViewById(R.id.tvHeroSubtitle)
+        tvActiveStreams = findViewById(R.id.tvActiveStreams)
         tvCaptureMode = findViewById(R.id.tvCaptureMode)
         btnStartStop = findViewById(R.id.btnStartStop)
         btnDisconnectHost = findViewById(R.id.btnDisconnectHost)
@@ -375,6 +378,9 @@ class ControlledActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnQuickCopy).setOnClickListener {
             copyText("Connection invite", buildInvite())
         }
+        findViewById<MaterialButton>(R.id.btnCopyCode).setOnClickListener {
+            copyText("Pairing code", prettyCode(pairing.pairingCode))
+        }
         val showQr = View.OnClickListener { showQrDialog() }
         findViewById<MaterialButton>(R.id.btnShowQr).setOnClickListener(showQr)
 
@@ -388,9 +394,6 @@ class ControlledActivity : AppCompatActivity() {
         }
         findViewById<MaterialButton>(R.id.btnManualSetup).setOnClickListener {
             startManualSetup()
-        }
-        findViewById<MaterialButton>(R.id.btnRemoveNotifications).setOnClickListener {
-            confirmRemoveAllNotifications()
         }
         switchBootAutostart.setOnCheckedChangeListener { _, checked ->
             prefs.autoStartOnBoot = checked
@@ -439,6 +442,65 @@ class ControlledActivity : AppCompatActivity() {
         bindCapability(findViewById(R.id.chkSystem), Capability.SYSTEM)
         bindCapability(findViewById(R.id.chkNotifications), Capability.NOTIFICATIONS)
         bindCapability(findViewById(R.id.chkClipboard), Capability.CLIPBOARD)
+
+        capabilityBadges[Capability.SCREEN] = findViewById(R.id.tvBadgeScreen)
+        capabilityBadges[Capability.SCREEN_AUDIO] = findViewById(R.id.tvBadgeScreenAudio)
+        capabilityBadges[Capability.INPUT] = findViewById(R.id.tvBadgeInput)
+        capabilityBadges[Capability.CAMERA] = findViewById(R.id.tvBadgeCamera)
+        capabilityBadges[Capability.MIC] = findViewById(R.id.tvBadgeMic)
+        capabilityBadges[Capability.DEVICE] = findViewById(R.id.tvBadgeDevice)
+        capabilityBadges[Capability.FILES] = findViewById(R.id.tvBadgeFiles)
+        capabilityBadges[Capability.SYSTEM] = findViewById(R.id.tvBadgeSystem)
+        capabilityBadges[Capability.NOTIFICATIONS] = findViewById(R.id.tvBadgeNotifications)
+        capabilityBadges[Capability.CLIPBOARD] = findViewById(R.id.tvBadgeClipboard)
+        updateCapabilityBadges()
+    }
+
+    private fun updateCapabilityBadges() {
+        capabilityBadges.forEach { (capability, badge) ->
+            val (label, color) = capabilityReadiness(capability)
+            badge.text = label
+            badge.setTextColor(getColor(color))
+        }
+    }
+
+    private fun capabilityReadiness(capability: String): Pair<String, Int> {
+        val root = RootManager.authorized
+        val camera = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        val mic = checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+        val fileManager = root ||
+            (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R && Environment.isExternalStorageManager())
+        return when (capability) {
+            Capability.SCREEN ->
+                if (ControlService.canStreamScreen()) "Ready" to R.color.vd_success
+                else if (root) "Root" to R.color.vd_primary
+                else "Needs Permission" to R.color.vd_warning
+            Capability.SCREEN_AUDIO ->
+                if (root) "Root" to R.color.vd_primary
+                else if (ControlService.canStreamScreen()) "Ready" to R.color.vd_success
+                else "Needs Permission" to R.color.vd_warning
+            Capability.INPUT ->
+                if (root) "Root" to R.color.vd_primary
+                else "Needs Permission" to R.color.vd_warning
+            Capability.CAMERA ->
+                if (camera) "Ready" to R.color.vd_success
+                else "Needs Permission" to R.color.vd_warning
+            Capability.MIC ->
+                if (mic) "Ready" to R.color.vd_success
+                else "Needs Permission" to R.color.vd_warning
+            Capability.SYSTEM ->
+                if (root) "Root" to R.color.vd_primary
+                else "Needs Permission" to R.color.vd_warning
+            Capability.FILES ->
+                if (fileManager) "Ready" to R.color.vd_success
+                else "Needs Permission" to R.color.vd_warning
+            Capability.NOTIFICATIONS ->
+                if (VeradeskNotificationListener.isEnabled(this)) "Ready" to R.color.vd_success
+                else "Needs Permission" to R.color.vd_warning
+            Capability.DEVICE, Capability.CLIPBOARD ->
+                "Ready" to R.color.vd_success
+            else -> "Ready" to R.color.vd_success
+        }
     }
 
     private fun bindCapability(view: MaterialSwitch, capability: String) {
@@ -502,16 +564,30 @@ class ControlledActivity : AppCompatActivity() {
                 tvHeroDot.setTextColor(getColor(R.color.vd_primary))
                 tvHeroTitle.text = "Connected · $host"
                 tvHeroSubtitle.text = "Encrypted session active. The host can use the enabled capabilities."
+                val streams = buildList {
+                    if (ControlService.screenStreaming) add("Screen")
+                    if (ControlService.audioStreaming) add("Audio")
+                    if (ControlService.cameraStreaming) add("Camera")
+                    if (ControlService.micStreaming) add("Mic")
+                }
+                tvActiveStreams.visibility = View.VISIBLE
+                tvActiveStreams.text = if (streams.isEmpty()) {
+                    "No active streams"
+                } else {
+                    "Active streams: ${streams.joinToString(" · ")}"
+                }
             }
             running -> {
                 tvHeroDot.setTextColor(getColor(R.color.vd_success))
                 tvHeroTitle.text = "Agent Running · Waiting for host"
                 tvHeroSubtitle.text = "Listening on port ${ControlledPrefs.SERVER_PORT}. Share your invite to connect."
+                tvActiveStreams.visibility = View.GONE
             }
             else -> {
                 tvHeroDot.setTextColor(getColor(R.color.vd_warning))
                 tvHeroTitle.text = "Agent Stopped"
                 tvHeroSubtitle.text = "Start the agent to let a trusted host connect."
+                tvActiveStreams.visibility = View.GONE
             }
         }
         btnStartStop.text = if (running) "Stop Agent" else "Start Agent"
@@ -921,37 +997,6 @@ class ControlledActivity : AppCompatActivity() {
         Snackbar.make(rootContainer, message, Snackbar.LENGTH_LONG).show()
     }
 
-    private fun confirmRemoveAllNotifications() {
-        AlertDialog.Builder(this)
-            .setTitle("Remove all notifications")
-            .setMessage(
-                "This stops the agent and removes every Veradesk notification. " +
-                    "Screen sharing and remote control will end."
-            )
-            .setNegativeButton("Cancel", null)
-            .setPositiveButton("Remove") { _, _ -> removeAllNotifications() }
-            .show()
-    }
-
-    private fun removeAllNotifications() {
-        if (ControlService.serviceRunning) ControlService.stop(this)
-        val manager = getSystemService(NotificationManager::class.java)
-        main.postDelayed({
-            if (manager != null) {
-                runCatching { manager.cancelAll() }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    runCatching {
-                        manager.notificationChannels.forEach { channel ->
-                            manager.deleteNotificationChannel(channel.id)
-                        }
-                    }
-                }
-            }
-            refreshLiveState()
-            Snackbar.make(rootContainer, "All Veradesk notifications removed", Snackbar.LENGTH_LONG).show()
-        }, 600)
-    }
-
     private fun updatePermissionSummary() {
         if (!::tvPermissionSummary.isInitialized) return
         tvPermissionSummary.text = provisioner.currentPermissionReport()
@@ -962,6 +1007,7 @@ class ControlledActivity : AppCompatActivity() {
             setRow(rowPermissions, "Runtime permissions", state, "")
             setRow(rowRoot, "Root superuser access", if (RootManager.authorized) RowState.OK else RowState.PENDING, "")
         }
+        updateCapabilityBadges()
     }
 
     private fun buildInvite(): String {

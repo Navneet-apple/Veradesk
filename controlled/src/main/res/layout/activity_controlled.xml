@@ -117,10 +117,10 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/vd_surface"
-            app:itemActiveIndicatorStyle="@null"
-            app:itemIconTint="@color/vd_text_secondary"
+            android:elevation="0dp"
+            app:itemIconTint="@color/nav_item_color"
             app:itemRippleColor="@color/vd_elevated"
-            app:itemTextColor="@color/vd_text_secondary"
+            app:itemTextColor="@color/nav_item_color"
             app:labelVisibilityMode="labeled"
             app:menu="@menu/controlled_bottom_nav" />
     </LinearLayout>

@@ -6,6 +6,8 @@ import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
@@ -44,10 +46,16 @@ class HostActivity : AppCompatActivity() {
     private lateinit var llDevices: LinearLayout
     private lateinit var tvLog: TextView
     private lateinit var btnDiscover: MaterialButton
+    private lateinit var cardSavedDevice: View
+    private lateinit var tvSavedName: TextView
+    private lateinit var tvSavedEndpoint: TextView
+    private lateinit var cardSessionLog: View
+    private lateinit var btnToggleLog: MaterialButton
 
     private lateinit var prefs: HostPrefs
     private var discovery: VeradeskDiscovery? = null
     private var discovering = false
+    private var formattingCode = false
     private val devices = LinkedHashMap<String, DiscoveredDevice>()
 
     private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
@@ -91,6 +99,11 @@ class HostActivity : AppCompatActivity() {
         llDevices = findViewById(R.id.llDevices)
         tvLog = findViewById(R.id.tvLog)
         btnDiscover = findViewById(R.id.btnDiscover)
+        cardSavedDevice = findViewById(R.id.cardSavedDevice)
+        tvSavedName = findViewById(R.id.tvSavedName)
+        tvSavedEndpoint = findViewById(R.id.tvSavedEndpoint)
+        cardSessionLog = findViewById(R.id.cardSessionLog)
+        btnToggleLog = findViewById(R.id.btnToggleLog)
 
         ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.ime())
@@ -101,6 +114,7 @@ class HostActivity : AppCompatActivity() {
         etHost.setText(if (prefs.remember) prefs.host else "")
         etPort.setText(prefs.port.toString())
         etCode.setText(if (prefs.remember) prefs.code else "")
+        installCodeFormatter()
         cbRemember.isChecked = prefs.remember
         etRelayHost.setText(if (prefs.remember) prefs.relayHost else "")
         etRelayPort.setText(prefs.relayPort.toString())
@@ -114,9 +128,15 @@ class HostActivity : AppCompatActivity() {
         findViewById<MaterialButton>(R.id.btnPasteInvite).setOnClickListener { pasteInvite() }
         findViewById<MaterialButton>(R.id.btnScanQr).setOnClickListener { scanInvite() }
         findViewById<MaterialButton>(R.id.btnConnect).setOnClickListener { connect() }
+        findViewById<MaterialButton>(R.id.btnSavedConnect).setOnClickListener { connectSaved() }
         findViewById<MaterialButton>(R.id.btnForget).setOnClickListener {
             PairingStore(this, Role.HOST).clearPeerPin()
             snack("Pinned controlled identity cleared")
+        }
+        btnToggleLog.setOnClickListener {
+            val show = cardSessionLog.visibility != View.VISIBLE
+            cardSessionLog.visibility = if (show) View.VISIBLE else View.GONE
+            btnToggleLog.text = if (show) "Hide logs" else "Logs"
         }
         findViewById<MaterialButton>(R.id.btnCopyLogs).setOnClickListener {
             val manager = getSystemService(ClipboardManager::class.java)
@@ -128,6 +148,55 @@ class HostActivity : AppCompatActivity() {
         tvLog.text = SessionLog.snapshot()
         SessionLog.addListener(logListener)
         renderDevices()
+        renderSavedDevice()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        renderSavedDevice()
+    }
+
+    private fun installCodeFormatter() {
+        etCode.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (formattingCode) return
+                val raw = s?.toString().orEmpty().filterNot { it.isWhitespace() }
+                    .uppercase()
+                    .take(16)
+                val formatted = raw.chunked(4).joinToString(" ")
+                if (formatted == s?.toString()) return
+                formattingCode = true
+                etCode.setText(formatted)
+                etCode.setSelection(formatted.length)
+                formattingCode = false
+            }
+        })
+    }
+
+    private fun renderSavedDevice() {
+        val hasSaved = prefs.remember && prefs.host.isNotBlank() && prefs.code.isNotBlank()
+        cardSavedDevice.visibility = if (hasSaved) View.VISIBLE else View.GONE
+        if (!hasSaved) return
+        val relay = prefs.relayHost.isNotBlank() && prefs.room.isNotBlank()
+        tvSavedName.text = if (relay) "Relay room ${prefs.room}" else prefs.host
+        tvSavedEndpoint.text = if (relay) {
+            "${prefs.relayHost}:${prefs.relayPort} · ${prefs.code.chunked(4).joinToString(" ")}"
+        } else {
+            "${prefs.host}:${prefs.port} · ${prefs.code.chunked(4).joinToString(" ")}"
+        }
+    }
+
+    private fun connectSaved() {
+        etHost.setText(prefs.host)
+        etPort.setText(prefs.port.toString())
+        etCode.setText(prefs.code)
+        cbRelay.isChecked = prefs.relayHost.isNotBlank() && prefs.room.isNotBlank()
+        etRelayHost.setText(prefs.relayHost)
+        etRelayPort.setText(prefs.relayPort.toString())
+        etRoom.setText(prefs.room)
+        connect()
     }
 
     override fun onDestroy() {
@@ -247,6 +316,7 @@ class HostActivity : AppCompatActivity() {
         } else {
             prefs.clearConnection()
         }
+        renderSavedDevice()
 
         if (discovering) stopDiscovery()
         startActivity(

@@ -86,6 +86,18 @@ class ControlService : Service() {
         @Volatile
         var connectedHost: String? = null
 
+        @Volatile
+        var screenStreaming: Boolean = false
+
+        @Volatile
+        var audioStreaming: Boolean = false
+
+        @Volatile
+        var cameraStreaming: Boolean = false
+
+        @Volatile
+        var micStreaming: Boolean = false
+
         /**
          * Screen streaming is available whenever the privileged root daemon is
          * connected, even with no MediaProjection consent token. MediaProjection
@@ -579,6 +591,8 @@ class ControlService : Service() {
             Cmd.SCREEN_STOP -> {
                 screenStreamer?.setStreaming(false)
                 rootDaemon?.stopCapture()
+                screenStreaming = false
+                audioStreaming = false
                 stopSystemAudio()
                 if (captureMode == "root") captureMode = "root-idle"
                 status(current, "Screen streaming stopped")
@@ -589,6 +603,7 @@ class ControlService : Service() {
                 if (!requireCapability(current, Capability.SCREEN_AUDIO)) return
                 val daemon = rootDaemon
                 if (daemon != null && daemon.connected && daemon.startSystemAudio()) {
+                    audioStreaming = true
                     status(current, "System audio streaming (root)")
                     return
                 }
@@ -605,6 +620,7 @@ class ControlService : Service() {
             }
 
             Cmd.SCREEN_AUDIO_STOP -> {
+                audioStreaming = false
                 stopSystemAudio()
                 status(current, "System audio muted")
             }
@@ -617,6 +633,7 @@ class ControlService : Service() {
             Cmd.CAMERA_STOP -> {
                 cameraStreamer?.stop()
                 cameraStreamer = null
+                cameraStreaming = false
                 status(current, "Camera stopped")
             }
 
@@ -628,6 +645,7 @@ class ControlService : Service() {
             Cmd.MIC_STOP -> {
                 micStreamer?.stop()
                 micStreamer = null
+                micStreaming = false
                 status(current, "Microphone stopped")
             }
 
@@ -721,11 +739,13 @@ class ControlService : Service() {
                 stopSystemAudio()
                 captureMode = "root"
                 daemonHealthy = true
+                screenStreaming = true
                 current.event(
                     Ev.CAPTURE_MODE,
                     JSONObject().put("mode", "root").put("lockScreenReady", true)
                 )
-                if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) daemon.startSystemAudio()
+                audioStreaming = capabilities.isEnabled(Capability.SCREEN_AUDIO) &&
+                    daemon.startSystemAudio()
                 notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()} · root capture"
                 updateNotification()
                 status(current, "Root capture streaming · lock-screen ready")
@@ -773,7 +793,9 @@ class ControlService : Service() {
         val started = screenStreamer?.start(projection, quality, maxFps) == true
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
+            screenStreaming = true
             val audio = if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) startSystemAudio(projection) else false
+            audioStreaming = audio
             notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()}"
             updateNotification()
             status(
@@ -805,8 +827,10 @@ class ControlService : Service() {
             )
         }
         if (cameraStreamer?.start(facing) == true) {
+            cameraStreaming = true
             status(current, "Camera streaming started ($facing)")
         } else {
+            cameraStreaming = false
             current.error("Unable to start the $facing camera")
         }
     }
@@ -831,8 +855,10 @@ class ControlService : Service() {
             )
         }
         if (micStreamer?.start() == true) {
+            micStreaming = true
             status(current, "Microphone streaming started")
         } else {
+            micStreaming = false
             current.error("Unable to start the microphone")
         }
     }
@@ -847,10 +873,14 @@ class ControlService : Service() {
                 session?.error(message)
             }
         ).also { systemAudioStreamer = it }
-        if (streamer.start(projection)) return true
+        if (streamer.start(projection)) {
+            audioStreaming = true
+            return true
+        }
         if (!streamer.streaming) {
             systemAudioStreamer = null
         }
+        audioStreaming = false
         return false
     }
 
@@ -858,6 +888,7 @@ class ControlService : Service() {
         systemAudioStreamer?.stop()
         systemAudioStreamer = null
         rootDaemon?.stopSystemAudio()
+        audioStreaming = false
     }
 
     /**
@@ -1031,6 +1062,10 @@ class ControlService : Service() {
         stopSystemAudio()
         screenStreamer?.setStreaming(false)
         rootDaemon?.stopCapture()
+        screenStreaming = false
+        audioStreaming = false
+        cameraStreaming = false
+        micStreaming = false
         if (captureMode == "root") captureMode = "root-idle"
     }
 

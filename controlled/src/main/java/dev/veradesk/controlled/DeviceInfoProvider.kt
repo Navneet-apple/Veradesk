@@ -17,8 +17,6 @@ import dev.veradesk.core.SessionLog
 import org.json.JSONArray
 import org.json.JSONObject
 import java.net.NetworkInterface
-import java.text.SimpleDateFormat
-import java.util.Date
 import java.util.Locale
 
 class DeviceInfoProvider(
@@ -208,7 +206,4 @@ class DeviceInfoProvider(
         val minutes = (seconds % 3600) / 60
         return "${days}d ${hours}h ${minutes}m"
     }
-
-    @Suppress("unused")
-    private fun now(): String = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
 }

@@ -9,7 +9,6 @@ import android.graphics.RectF
 import android.util.AttributeSet
 import android.view.MotionEvent
 import android.view.View
-import kotlin.math.abs
 import kotlin.math.hypot
 
 /**
@@ -102,7 +101,4 @@ class RemoteScreenView @JvmOverloads constructor(
     }
 
     private fun dp(value: Float): Float = value * resources.displayMetrics.density
-
-    @Suppress("unused")
-    private fun distance(a: Float, b: Float): Float = abs(a - b)
 }

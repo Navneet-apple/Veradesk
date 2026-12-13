@@ -2,11 +2,14 @@
 <menu xmlns:android="http://schemas.android.com/apk/res/android">
     <item
         android:id="@+id/tab_home"
+        android:icon="@drawable/ic_nav_home"
         android:title="Home" />
     <item
         android:id="@+id/tab_permissions"
+        android:icon="@drawable/ic_nav_permissions"
         android:title="Permissions" />
     <item
         android:id="@+id/tab_logs"
+        android:icon="@drawable/ic_nav_logs"
         android:title="Logs" />
 </menu>

@@ -63,4 +63,45 @@
         <item name="android:insetTop">0dp</item>
         <item name="android:insetBottom">0dp</item>
     </style>
+
+    <style name="Veradesk.Control" parent="Veradesk.Button.Outlined">
+        <item name="cornerRadius">14dp</item>
+        <item name="android:minHeight">46dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingLeft">10dp</item>
+        <item name="android:paddingRight">10dp</item>
+        <item name="android:textSize">11sp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">6dp</item>
+        <item name="iconSize">18dp</item>
+    </style>
+
+    <style name="Veradesk.IconAction" parent="Veradesk.Button.Outlined">
+        <item name="cornerRadius">14dp</item>
+        <item name="android:minHeight">46dp</item>
+        <item name="android:minWidth">46dp</item>
+        <item name="android:paddingLeft">0dp</item>
+        <item name="android:paddingRight">0dp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="iconSize">20dp</item>
+    </style>
+
+    <style name="Veradesk.HudButton" parent="Veradesk.Button.Outlined">
+        <item name="cornerRadius">10dp</item>
+        <item name="android:minHeight">38dp</item>
+        <item name="android:minWidth">0dp</item>
+        <item name="android:paddingLeft">6dp</item>
+        <item name="android:paddingRight">6dp</item>
+        <item name="android:textSize">10sp</item>
+        <item name="android:insetTop">0dp</item>
+        <item name="android:insetBottom">0dp</item>
+        <item name="android:textColor">@color/vd_text_primary</item>
+        <item name="strokeColor">#33FFFFFF</item>
+        <item name="iconGravity">textStart</item>
+        <item name="iconPadding">4dp</item>
+        <item name="iconSize">16dp</item>
+    </style>
 </resources>
