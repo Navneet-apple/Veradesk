@@ -67,7 +67,7 @@ object RootCaptureDaemon {
     const val DEFAULT_PORT = 45873
     internal const val PROTOCOL_VERSION = 2
 
-    /** Marker consumed by RootDaemonClient to relaunch under UID 2000. */
+    /** Diagnostic marker when display creation is denied; capture falls back to screencap. */
     internal const val UID2000_REQUIRED_MARKER = "VERADESK_UID2000_REQUIRED"
 
     /** Fake application context so shell-UID launches report a useful package. */
@@ -254,6 +254,7 @@ private class DaemonServer(
                 connection.event(JSONObject().put("event", "display_power").put("on", !off).put("ok", ok))
             }
             "keyframe" -> capture.requestKeyFrame()
+            "compat" -> capture.forceScreencap()
             "motion" -> capture.injectMotion(command)
             "key" -> capture.injectKey(command.optInt("code"))
             "clipboard_get" -> connection.result(
@@ -342,6 +343,26 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private var lastFrameAt = 0L
     private var lastWidth = 0
     private var lastHeight = 0
+    private var startedAt = 0L
+
+    /** Number of non-config H.264 access units emitted since [start]. */
+    @Volatile
+    private var encodedFrames = 0
+
+    /** True once the encoder path was abandoned for the screencap pipeline. */
+    @Volatile
+    private var switchedToScreencap = false
+
+    /** Set by the host to force the always-works `screencap` pipeline. */
+    @Volatile
+    private var compatRequested = false
+
+    /** Consecutive screencap failures, used to log once instead of per frame. */
+    private var screencapFailures = 0
+
+    /** Largest encoded chunk seen since [start], used to detect black frames. */
+    @Volatile
+    private var largestEncodedChunk = 0
 
     private val input = DaemonInput()
     private val display = DaemonDisplay()
@@ -351,11 +372,22 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         if (running.get()) return
         this.quality = quality.coerceIn(20, 90)
         this.maxFps = maxFps.coerceIn(1, 30)
+        startedAt = SystemClock.elapsedRealtime()
+        encodedFrames = 0
+        switchedToScreencap = false
+        compatRequested = false
+        screencapFailures = 0
+        largestEncodedChunk = 0
         readScreenSize()
         scaleCaptureSize()
 
         val h264 = runCatching {
             H264Encoder(captureWidth, captureHeight, this.maxFps) { data, keyFrame, config ->
+                if (!config) {
+                    encodedFrames++
+                    if (data.size > largestEncodedChunk) largestEncodedChunk = data.size
+                    lastFrameAt = SystemClock.elapsedRealtime()
+                }
                 connection.videoFrame(
                     VideoFrame(
                         deviceWidth = screenWidth,
@@ -399,6 +431,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
         if (!created) {
             captureMode = "root-screencap"
+            switchedToScreencap = true
             connection.log("Falling back to root screencap pipeline")
         }
 
@@ -451,36 +484,133 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     private fun captureLoop(useEncoder: Boolean) {
         if (useEncoder) {
-            // Frames arrive from the MediaCodec drain thread; this loop only
-            // keeps the capture thread alive while the display is running.
+            // Many ROMs accept a display token but never mirror frames into it
+            // (Secure displays, changed SurfaceControl transactions, etc.).
+            // Watch for the first encoded frame and fall back to `screencap`
+            // instead of leaving the host with a permanently black screen.
+            val deadline = startedAt + ENCODER_START_TIMEOUT_MS
+            while (running.get() && encodedFrames == 0 && !compatRequested &&
+                SystemClock.elapsedRealtime() < deadline
+            ) {
+                SystemClock.sleep(100)
+            }
+            if (running.get() && (encodedFrames == 0 || compatRequested)) {
+                fallbackToScreencap(
+                    if (compatRequested) {
+                        "Host requested compatibility capture; using root screencap pipeline"
+                    } else {
+                        "No H.264 frames after ${ENCODER_START_TIMEOUT_MS}ms; " +
+                            "switching to root screencap pipeline"
+                    }
+                )
+            }
+            // A display that is created but not mirrored often yields a stream
+            // of near-empty "black" frames. Give the encoder a short settle
+            // window and switch if every chunk is implausibly small.
+            val settleDeadline = SystemClock.elapsedRealtime() + BLANK_FRAME_SETTLE_MS
+            while (running.get() && !switchedToScreencap && !compatRequested &&
+                encodedFrames < 6 && SystemClock.elapsedRealtime() < settleDeadline
+            ) {
+                SystemClock.sleep(100)
+            }
+            if (running.get() && !switchedToScreencap && !compatRequested &&
+                largestEncodedChunk in 1 until BLANK_FRAME_BYTES
+            ) {
+                fallbackToScreencap(
+                    "Encoder produced only tiny frames; virtual display is probably " +
+                        "blank, switching to root screencap pipeline"
+                )
+            }
+            if (!running.get() || switchedToScreencap) {
+                if (running.get()) screencapLoop()
+                return
+            }
+            // Frames arrive from the MediaCodec drain thread; this loop keeps
+            // the capture thread alive and honours a mid-stream compatibility
+            // request from the host.
             while (running.get()) {
+                if (compatRequested && !switchedToScreencap) {
+                    fallbackToScreencap("Host requested compatibility screencap capture")
+                }
+                if (switchedToScreencap) {
+                    screencapLoop()
+                    return
+                }
                 SystemClock.sleep(250)
             }
             return
         }
+        screencapLoop()
+    }
+
+    private fun screencapLoop() {
         while (running.get()) {
             val started = SystemClock.elapsedRealtime()
             val bitmap = grabScreencap()
-            if (bitmap != null) emitBitmap(bitmap)
+            if (bitmap != null) {
+                screencapFailures = 0
+                emitBitmap(bitmap)
+            }
             val target = 1000L / maxFps
             val elapsed = SystemClock.elapsedRealtime() - started
             if (elapsed < target) SystemClock.sleep(target - elapsed)
         }
     }
 
+    /**
+     * Tears down the virtual display and H.264 encoder and lets the capture
+     * thread continue with `screencap`. Called from the capture thread only.
+     */
+    private fun fallbackToScreencap(reason: String) {
+        if (switchedToScreencap) return
+        switchedToScreencap = true
+        compatRequested = false
+        captureMode = "root-screencap"
+        connection.log(reason)
+        runCatching { displayHandle?.release() }
+        displayHandle = null
+        runCatching { encoder?.release() }
+        encoder = null
+        connection.event(
+            JSONObject()
+                .put("event", "capture_mode")
+                .put("mode", captureMode)
+                .put("width", screenWidth)
+                .put("height", screenHeight)
+        )
+    }
+
+    private fun screencapBinary(): String? = listOf(
+        "/system/bin/screencap",
+        "/system/xbin/screencap",
+        "screencap"
+    ).firstOrNull { candidate ->
+        candidate == "screencap" || runCatching { java.io.File(candidate).exists() }.getOrDefault(false)
+    }
+
     private fun grabScreencap(): Bitmap? {
+        val binary = screencapBinary()
+        if (binary == null) {
+            if (screencapFailures++ == 0) connection.log("screencap binary not found")
+            return null
+        }
         val process = runCatching {
-            ProcessBuilder("screencap", "-p").redirectErrorStream(false).start()
+            ProcessBuilder(binary, "-p").redirectErrorStream(false).start()
         }.getOrNull() ?: return null
         return try {
             val bitmap = BitmapFactory.decodeStream(process.inputStream)
             process.waitFor()
-            if (bitmap == null) return null
+            if (bitmap == null) {
+                if (screencapFailures++ == 0) {
+                    connection.log("screencap produced no image (SELinux or secure display?)")
+                }
+                return null
+            }
             val scaled = scaleForCapture(bitmap)
             if (scaled !== bitmap) bitmap.recycle()
             scaled
         } catch (error: Exception) {
-            connection.log("screencap failed: ${error.message}")
+            if (screencapFailures++ == 0) connection.log("screencap failed: ${error.message}")
             null
         } finally {
             runCatching { process.destroy() }
@@ -527,6 +657,17 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     }
 
     /**
+     * Switches to the JPEG `screencap` pipeline on demand. Useful when a ROM
+     * accepts a virtual display but renders black frames, which the encoder
+     * liveness watchdog cannot detect.
+     */
+    fun forceScreencap() {
+        compatRequested = true
+        if (encoder == null) switchedToScreencap = true
+        connection.log("Compatibility capture requested by host")
+    }
+
+    /**
      * Requests a decodable key frame. When the encoder is live the cached
      * SPS/PPS config buffer is re-sent first, then PARAMETER_KEY_REQUEST_SYNC_FRAME
      * forces an IDR on the next encoded frame.
@@ -534,6 +675,10 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     fun requestKeyFrame() {
         lastFrameAt = 0L
         keyFrameRequested = true
+        if (switchedToScreencap) {
+            connection.log("Key frame not needed (screencap pipeline)")
+            return
+        }
         val active = encoder
         if (active != null) {
             active.lastConfig?.let { config ->
@@ -609,6 +754,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     fun shutdown() {
         running.set(false)
+        switchedToScreencap = true
         runCatching { audio.stop() }
         thread?.interrupt()
         thread = null
@@ -623,6 +769,9 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     companion object {
         private const val CAPTURE_LONG_EDGE = 900
+        private const val ENCODER_START_TIMEOUT_MS = 2_500L
+        private const val BLANK_FRAME_SETTLE_MS = 2_000L
+        private const val BLANK_FRAME_BYTES = 1_800
     }
 }
 
@@ -952,8 +1101,8 @@ private class DaemonDisplay {
          *
          *  a) Android 14+ static `DisplayManager.createVirtualDisplay(...)`.
          *  b) Android 10-13 `SurfaceControl.createDisplay` + display transaction.
-         *  c) If UID 0 hits a `SecurityException`, emit the UID 2000 marker so the
-         *     client can relaunch the daemon under the shell UID.
+         * When every tier fails (for example SELinux denies display creation),
+         * the capture loop falls back to the `screencap` pipeline.
          */
         fun createCaptureDisplay(
             surface: Surface,
@@ -1158,9 +1307,8 @@ private class DaemonDisplay {
         }
 
         /**
-         * SELinux denies `untrusted_app` the display creation call. When the
-         * daemon runs as UID 0 the client can relaunch it as the shell UID
-         * (2000) using a FakeContext that reports `com.android.shell`.
+         * SELinux may deny the display creation call. Log a marker for the
+         * client and let the capture loop use the `screencap` fallback.
          */
         private fun noteSecurityFailure(error: Throwable) {
             if (Process.myUid() != 0) return

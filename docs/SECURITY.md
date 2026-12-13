@@ -99,17 +99,20 @@ sessions are rejected for 60 seconds. This is an online guessing limit; the
 - Listing installed packages.
 - Reading files inside the allowed roots.
 - Sending allowlisted key events and system actions.
+- Launching the privileged `app_process` capture daemon as UID 0, with an
+  automatic `screencap` fallback when a ROM blocks virtual-display mirroring.
+- Installing `/data/adb/service.d/veradesk_boot.sh` so the agent restarts after
+  a reboot.
 
 The network command handler never passes raw peer text to a shell. File paths
 are quoted, input text is sanitized, coordinates/key codes are integers, and
 system action names map to fixed commands.
 
-Root does not bypass:
-
-- MediaProjection screen-consent dialogs.
-- Android 14 foreground-service type restrictions.
-- Camera/microphone privacy indicators.
-- Per-app clipboard restrictions.
+Root does not hide the ongoing foreground notification, the enabled-capability
+state, or camera/microphone privacy indicators. MediaProjection consent is only
+skipped by the dedicated root capture daemon; non-root builds still show the
+system dialog. Android 14 foreground-service type restrictions and per-app
+clipboard restrictions still apply.
 
 ## File limits
 

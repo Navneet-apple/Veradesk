@@ -38,9 +38,13 @@ class ControlledPrefs(context: Context) {
         get() = prefs.getBoolean("use_root", true)
         set(value) = prefs.edit().putBoolean("use_root", value).apply()
 
-    /** Install the boot autostart script when provisioning with root. */
+    /**
+     * Install the boot autostart script when provisioning with root. Enabled by
+     * default so a single "Grant Everything Permanently" tap also survives a
+     * reboot; the dashboard switch can still turn it off explicitly.
+     */
     var autoStartOnBoot: Boolean
-        get() = prefs.getBoolean("auto_start_boot", false)
+        get() = prefs.getBoolean("auto_start_boot", true)
         set(value) = prefs.edit().putBoolean("auto_start_boot", value).apply()
 
     companion object {

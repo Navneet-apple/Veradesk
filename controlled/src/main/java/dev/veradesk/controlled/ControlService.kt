@@ -68,6 +68,7 @@ class ControlService : Service() {
 
         const val NOTIFICATION_ID = 1001
         const val CHANNEL_ID = "veradesk_session"
+        private const val DAEMON_WATCHDOG_INTERVAL_MS = 30_000L
 
         @Volatile
         var serviceRunning: Boolean = false
@@ -180,6 +181,7 @@ class ControlService : Service() {
     private val daemonStarting = AtomicInteger(0)
     @Volatile
     private var daemonRetryAfter = 0L
+    private var daemonWatchdog: Thread? = null
 
     private var activeTypes = ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
     @Volatile
@@ -222,12 +224,7 @@ class ControlService : Service() {
         serviceRunning = true
         startServer()
         if (prefs.relayEnabled) startRelayLoop()
-        if (RootManager.authorized) {
-            Thread({ ensureRootDaemon() }, "veradesk-daemon-warmup").apply {
-                isDaemon = true
-                start()
-            }
-        }
+        if (RootManager.authorized) startDaemonWatchdog()
         SessionLog.log("service", "Service started")
     }
 
@@ -284,7 +281,10 @@ class ControlService : Service() {
                     ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE)
                 }
             }
-            ACTION_START -> Unit
+            ACTION_START -> {
+                // Root may have been granted after the service was created.
+                if (RootManager.authorized) startDaemonWatchdog()
+            }
         }
         return START_STICKY
     }
@@ -300,6 +300,7 @@ class ControlService : Service() {
         runCatching { serverSocket?.close() }
         serverSocket = null
         stopRelayLoop()
+        stopDaemonWatchdog()
         advertiser.stop()
         stopMedia()
         screenStreamer?.stop()
@@ -558,6 +559,17 @@ class ControlService : Service() {
             }
 
             Cmd.REQUEST_KEYFRAME -> rootDaemon?.requestKeyFrame()
+
+            Cmd.SCREEN_COMPAT -> {
+                if (!requireCapability(current, Capability.SCREEN)) return
+                val daemon = rootDaemon
+                if (daemon != null && daemon.connected) {
+                    daemon.forceScreencap()
+                    status(current, "Switched to compatibility screen capture")
+                } else {
+                    current.error("Compatibility capture needs the root daemon")
+                }
+            }
 
             Cmd.SCREEN_START -> {
                 if (!requireCapability(current, Capability.SCREEN)) return
@@ -849,6 +861,31 @@ class ControlService : Service() {
     }
 
     /**
+     * Keeps the privileged daemon alive for the whole service lifetime, not
+     * only while a host is connected. This is what makes capture survive a
+     * screen lock, a daemon crash or an app process reclaim after reboot.
+     */
+    private fun startDaemonWatchdog() {
+        if (daemonWatchdog != null) return
+        daemonWatchdog = Thread({
+            while (running.get()) {
+                if (RootManager.authorized && rootDaemon?.connected != true) {
+                    runCatching { ensureRootDaemon() }
+                }
+                SystemClock.sleep(DAEMON_WATCHDOG_INTERVAL_MS)
+            }
+        }, "veradesk-daemon-watchdog").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopDaemonWatchdog() {
+        daemonWatchdog?.interrupt()
+        daemonWatchdog = null
+    }
+
+    /**
      * Starts (or reuses) the privileged daemon. Boot-time startup can be slow
      * while Android brings up the display stack, so concurrent callers wait
      * long enough for that first connection to finish.
@@ -872,7 +909,14 @@ class ControlService : Service() {
             return rootDaemon?.takeIf { it.connected }
         }
         try {
-            val client = existing ?: RootDaemonClient(
+            // A previous supervisor may have exited (daemon crash, lock cycle,
+            // SELinux relaunch). Reuse it only while it is still running.
+            if (existing != null && !existing.isActive) {
+                runCatching { existing.stop() }
+                rootDaemon = null
+            }
+            val reusable = rootDaemon
+            val client = reusable ?: RootDaemonClient(
                 context = this,
                 rootManager = rootManager,
                 onFrame = { frame -> sendScreen(frame) },

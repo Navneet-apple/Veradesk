@@ -4,9 +4,10 @@
 
 | Command | Event / media | Permission or dependency |
 | --- | --- | --- |
-| `screen_start` | `SCREEN` JPEG frames + `SYSTEM_AUDIO` | Controlled user MediaProjection consent |
+| `screen_start` | `VIDEO` H.264 frames, or `SCREEN` JPEG fallback + `SYSTEM_AUDIO` | Root capture daemon on rooted devices; otherwise MediaProjection consent |
+| `screen_compat` | status | Root daemon; forces the always-available `screencap` pipeline |
 | `screen_stop` | status | — |
-| `screen_audio_start` | `SYSTEM_AUDIO` PCM frames | MediaProjection + `RECORD_AUDIO` |
+| `screen_audio_start` | `SYSTEM_AUDIO` PCM frames | Root daemon (REMOTE_SUBMIX) or MediaProjection + `RECORD_AUDIO` |
 | `screen_audio_stop` | status | — |
 | `camera_start` | `CAMERA` JPEG frames | Root or automatic grant for `CAMERA`; FGS camera type |
 | `camera_stop` | status | — |
@@ -29,13 +30,16 @@
 
 ## Controlled setup
 
-- **Set everything up automatically** requests runtime permissions, runs the
-  root grants below when a root manager is present, enables the notification
-  listener, starts the agent and opens the screen-capture prompt.
+- **Grant Everything Permanently** requests runtime permissions, runs the root
+  grants below when a root manager is present, enables the notification
+  listener, installs the boot autostart script, starts the agent and waits for
+  the privileged capture daemon. On non-root devices the screen-capture prompt
+  is opened instead.
 - **Grant all permissions** runs `pm grant`, `appops set` and
   `cmd notification allow_listener`. It does not grant MediaProjection.
-- **Allow screen sharing** opens Android's mandatory system confirmation. The
-  resulting MediaProjection token lasts for the life of the foreground service.
+- **Allow screen sharing** (non-root only) opens Android's mandatory system
+  confirmation. The resulting MediaProjection token lasts for the life of the
+  foreground service. Rooted devices use the daemon and skip this prompt.
 - **Start agent** starts the foreground service and LAN listener.
 - **Stop everything** removes the notification and releases capture.
 - **Copy connection invite** packs the LAN address, port, code and relay
@@ -48,11 +52,19 @@
 
 ### Screen
 
-MediaProjection consent is mandatory on every Android version that supports it.
-Android 14 requires a fresh consent at service start and requires the
-MediaProjection foreground-service type before capture. Root cannot silently
-approve this dialog. The service uses the token for one virtual display and
-does not re-prompt while it is alive.
+On rooted devices the capture daemon runs as a privileged `app_process` helper
+and uses a secure virtual display. It prefers an H.264 `MediaCodec` encoder and
+automatically falls back to `screencap` when a ROM does not mirror frames into
+the virtual display. Because the daemon survives the app process and is
+restarted by the boot script and service watchdog, screen access continues
+after a screen lock or reboot. The foreground notification stays visible and
+the `screen` capability can be revoked on the controlled device.
+
+On non-root devices MediaProjection consent is mandatory on every Android
+version that supports it. Android 14 requires a fresh consent at service start
+and requires the MediaProjection foreground-service type before capture. The
+service uses the token for one virtual display and does not re-prompt while it
+is alive.
 
 ### Camera and microphone
 
@@ -108,7 +120,7 @@ data.
 
 ## Not implemented
 
-- Silent/automatic MediaProjection approval.
+- Silent/automatic MediaProjection approval without root.
 - Remote shell (arbitrary commands).
 - Input method/text injection for arbitrary Unicode.
 - Screen rotation-aware virtual display recreation.

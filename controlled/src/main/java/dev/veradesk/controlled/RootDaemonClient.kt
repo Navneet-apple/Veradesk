@@ -28,8 +28,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  * on loopback TCP (`127.0.0.1:<port>`, SELinux-safe) and authenticates with a
  * random per-launch token. This client captures the daemon's stdout/stderr and
  * forwards every line to the live Logs tab and logcat, so a startup crash is
- * never silent. If the daemon reports that UID 0 cannot create a display, it is
- * relaunched as the shell UID (2000).
+ * never silent. If the daemon cannot mirror the display it keeps running and
+ * switches to its root `screencap` pipeline instead of losing the connection.
  */
 class RootDaemonClient(
     private val context: Context,
@@ -45,8 +45,6 @@ class RootDaemonClient(
     private var token: String = ""
     private var port: Int = dev.veradesk.controlled.daemon.RootCaptureDaemon.DEFAULT_PORT
     private val running = AtomicBoolean(false)
-    private val relaunchRequested = AtomicBoolean(false)
-    private val shellUid = AtomicBoolean(false)
 
     @Volatile
     private var process: Process? = null
@@ -69,7 +67,11 @@ class RootDaemonClient(
     var captureMode: String = "none"
         private set
 
-    /** Latest requested capture parameters, replayed after a UID 2000 relaunch. */
+    /** True while the supervisor thread is still supervising this client. */
+    val isActive: Boolean
+        get() = running.get()
+
+    /** Latest requested capture parameters, replayed after a reconnect. */
     @Volatile
     private var pendingCapture: Pair<Int, Int>? = null
 
@@ -92,7 +94,7 @@ class RootDaemonClient(
 
     private fun supervise() {
         try {
-            if (!launch(shellUid = false)) {
+            if (!launch()) {
                 onFailure("Root capture daemon could not be launched")
                 return
             }
@@ -106,12 +108,6 @@ class RootDaemonClient(
                     readLoop()
                 }
                 if (!running.get()) break
-                if (relaunchRequested.compareAndSet(true, false)) {
-                    if (!shellUid.get()) {
-                        relaunchAsShell()
-                        continue
-                    }
-                }
                 if (!current.isAlive) {
                     onFailure(
                         "Root capture daemon exited (code ${runCatching { current.exitValue() }.getOrDefault(-1)})"
@@ -129,20 +125,16 @@ class RootDaemonClient(
                 )
                 onFailure("Root capture daemon connection failed")
             }
+        } finally {
+            // The supervisor owns the process. Mark the client inactive so
+            // ControlService can create a fresh client on the next retry.
+            running.set(false)
+            connected = false
         }
     }
 
-    private fun relaunchAsShell() {
-        SessionLog.log("daemon", "UID 0 display capture denied; relaunching daemon as shell UID 2000")
-        shellUid.set(true)
-        connected = false
-        closeConnection()
-        killProcess()
-        launch(shellUid = true)
-    }
-
-    private fun launch(shellUid: Boolean): Boolean {
-        val script = buildLaunchScript(shellUid)
+    private fun launch(): Boolean {
+        val script = buildLaunchScript()
         val started = rootManager.startScript(script)
         if (started == null) {
             SessionLog.log("daemon", "Unable to start su process for the capture daemon")
@@ -158,22 +150,19 @@ class RootDaemonClient(
      * 64-bit app_process when present, and runs the daemon in the foreground so
      * this client can read its stdout/stderr. stderr is merged into stdout.
      */
-    private fun buildLaunchScript(shellUid: Boolean): String {
-        val inner = buildString {
-            append("APK=\$(pm path dev.veradesk.controlled | head -n 1 | cut -d: -f2); ")
-            append("if [ -z \"\$APK\" ]; then APK=")
-            append(shellQuote(context.applicationInfo.sourceDir))
-            append("; fi; ")
-            append("APP=app_process; ")
-            append("[ -x /system/bin/app_process64 ] && APP=/system/bin/app_process64; ")
-            append("[ -x /system/bin/app_process ] || APP=app_process; ")
-            append("CLASSPATH=\"\$APK\" \$APP / dev.veradesk.controlled.daemon.RootCaptureDaemon")
-            append(" --port ").append(port)
-            append(" --token ").append(shellQuote(token))
-            append(" 2>&1")
-        }
-        if (!shellUid) return inner
-        return "su 2000 -c " + shellQuote(inner)
+    private fun buildLaunchScript(): String = buildString {
+        append("export PATH=/system/bin:/system/xbin:/sbin:\$PATH; ")
+        append("APK=\$(pm path dev.veradesk.controlled | head -n 1 | cut -d: -f2); ")
+        append("if [ -z \"\$APK\" ]; then APK=")
+        append(shellQuote(context.applicationInfo.sourceDir))
+        append("; fi; ")
+        append("APP=app_process; ")
+        append("[ -x /system/bin/app_process64 ] && APP=/system/bin/app_process64; ")
+        append("[ -x /system/bin/app_process ] || APP=app_process; ")
+        append("CLASSPATH=\"\$APK\" \$APP / dev.veradesk.controlled.daemon.RootCaptureDaemon")
+        append(" --port ").append(port)
+        append(" --token ").append(shellQuote(token))
+        append(" 2>&1")
     }
 
     private fun startLogPump(process: Process) {
@@ -186,10 +175,14 @@ class RootDaemonClient(
                         if (line.isEmpty()) return@forEach
                         SessionLog.log("daemon", line)
                         runCatching { Log.i("VeradeskDaemon", line) }
+                        // The daemon falls back to a root `screencap` pipeline
+                        // when the display cannot be mirrored, so keep the
+                        // privileged process alive instead of relaunching it.
                         if (line.contains(dev.veradesk.controlled.daemon.RootCaptureDaemon.UID2000_REQUIRED_MARKER)) {
-                            relaunchRequested.set(true)
-                            // Unblock the supervisor's read loop so it can relaunch.
-                            closeConnection()
+                            SessionLog.log(
+                                "daemon",
+                                "Virtual display denied; continuing with root screencap capture"
+                            )
                         }
                     }
                 }
@@ -308,6 +301,9 @@ class RootDaemonClient(
     )
 
     fun requestKeyFrame() = send(JSONObject().put("cmd", "keyframe"))
+
+    /** Switches the daemon to the JPEG `screencap` pipeline. */
+    fun forceScreencap(): Boolean = send(JSONObject().put("cmd", "compat"))
 
     fun sendMotion(data: JSONObject): Boolean =
         send(JSONObject(data.toString()).put("cmd", "motion"))

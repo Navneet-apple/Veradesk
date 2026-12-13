@@ -245,6 +245,7 @@ class HostClient(
         Frames.command(Cmd.SET_DISPLAY_POWER, JSONObject().put("on", on))
     )
     fun requestKeyframe() = send(Frames.command(Cmd.REQUEST_KEYFRAME))
+    fun forceCompatCapture() = send(Frames.command(Cmd.SCREEN_COMPAT))
     fun ping() = send(Frames.command(Cmd.PING))
 
     private fun send(payload: ByteArray) {

@@ -329,12 +329,14 @@ class ControlledActivity : AppCompatActivity() {
                 ControlService.stop(this)
                 Snackbar.make(rootContainer, "Stopping the agent", Snackbar.LENGTH_SHORT).show()
             } else {
-                if (!prefs.useRoot) {
-                    requestStandardPermissions()
-                    requestScreenConsent()
-                }
+                if (!RootManager.authorized) requestStandardPermissions()
                 ControlService.start(this)
                 Snackbar.make(rootContainer, "Starting the agent", Snackbar.LENGTH_SHORT).show()
+                // If root capture is unavailable, fall back to one-tap screen
+                // consent instead of leaving the host with a black viewer.
+                main.postDelayed({
+                    if (!RootManager.authorized) requestScreenConsent()
+                }, 1_800)
             }
             main.postDelayed({ refreshLiveState() }, 700)
         }
@@ -481,8 +483,11 @@ class ControlledActivity : AppCompatActivity() {
         btnStartStop.text = if (running) "Stop Agent" else "Start Agent"
         btnDisconnectHost.visibility = if (host != null) View.VISIBLE else View.GONE
         tvCaptureMode.text = when {
-            daemon && capture == "root" -> "Capture: Root Daemon · Lock-screen ready"
-            daemon -> "Capture: Root Daemon · ready"
+            capture == "root" || capture == "root-virtual-display" ->
+                "Capture: Root virtual display · lock-screen ready"
+            capture == "root-screencap" ->
+                "Capture: Root compatibility (screencap)"
+            daemon -> "Capture: Root daemon ready"
             running && prefs.useRoot -> "Capture: starting privileged daemon…"
             running -> "Capture: MediaProjection fallback"
             else -> "Capture: idle"
@@ -544,6 +549,10 @@ class ControlledActivity : AppCompatActivity() {
         btnGrantEverything.isEnabled = false
         btnGrantEverything.text = "Granting everything…"
         prefs.useRoot = true
+        // The wizard's one-tap grant is the "set it and forget it" path, so it
+        // also installs boot persistence unless the user later opts out from
+        // the dashboard.
+        if (!fromDashboard) prefs.autoStartOnBoot = true
         setRow(rowRoot, "Root superuser access", RowState.RUNNING, "")
         setRow(rowPermissions, "Runtime permissions", RowState.PENDING, "")
         setRow(rowAppOps, "System AppOps & notification listener", RowState.PENDING, "")
@@ -552,7 +561,7 @@ class ControlledActivity : AppCompatActivity() {
 
         Thread {
             val result = provisioner.grantEverything(
-                installBootScript = prefs.autoStartOnBoot
+                withBootScript = prefs.autoStartOnBoot
             ) { update -> runOnUiThread { renderUpdate(update) } }
 
             runOnUiThread { renderRootBadge() }
@@ -567,18 +576,26 @@ class ControlledActivity : AppCompatActivity() {
                 return@Thread
             }
 
-            if (!ControlService.serviceRunning) ControlService.start(this)
-            val daemonReady = waitForDaemon(8_000)
+            // Always send ACTION_START so an already-running service starts
+            // its daemon watchdog now that root has been granted.
+            ControlService.start(this)
+            val daemonReady = waitForDaemon(12_000)
             runOnUiThread {
                 if (daemonReady) {
                     setRow(rowDaemon, "Root capture & input daemon", RowState.OK, "Healthy")
+                    Snackbar.make(
+                        rootContainer,
+                        "Persistent root access ready; capture survives lock and reboot",
+                        Snackbar.LENGTH_LONG
+                    ).show()
                 } else {
                     setRow(
                         rowDaemon,
                         "Root capture & input daemon",
                         RowState.ERROR,
-                        "Unavailable — MediaProjection fallback will be used"
+                        "Unavailable — falling back to screen consent"
                     )
+                    requestScreenConsent()
                 }
                 provisioning = false
                 btnGrantEverything.isEnabled = true
@@ -652,11 +669,11 @@ class ControlledActivity : AppCompatActivity() {
         prefs.autoStartOnBoot = switchAutostart.isChecked
         pairing.relayRoom = tvRoom.text.toString().trim().ifBlank { pairing.relayRoom }
 
-        if (prefs.autoStartOnBoot && prefs.useRoot) {
+        if (prefs.autoStartOnBoot && prefs.useRoot && RootManager.authorized) {
             Thread { provisioner.installBootScript() }.start()
         }
         ControlService.start(this)
-        if (!prefs.useRoot) requestScreenConsent()
+        if (!RootManager.authorized) requestScreenConsent()
         showWizard(2)
     }
 

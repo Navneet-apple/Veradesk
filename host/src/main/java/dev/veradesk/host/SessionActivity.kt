@@ -226,6 +226,10 @@ class SessionActivity : AppCompatActivity() {
             client.requestKeyframe()
             tvStatus.text = "Requested a fresh keyframe"
         }
+        findViewById<Button>(R.id.btnCompat).setOnClickListener {
+            client.forceCompatCapture()
+            tvStatus.text = "Switched remote to compatibility capture"
+        }
         findViewById<Button>(R.id.btnSendText).setOnClickListener {
             val value = etText.text.toString()
             if (value.isNotEmpty()) {

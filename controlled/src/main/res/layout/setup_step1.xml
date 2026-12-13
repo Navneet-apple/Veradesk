@@ -22,7 +22,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="6dp"
-            android:text="Grant full access once so Veradesk works without popups or screen-share prompts."
+            android:text="Grant full access once so Veradesk works without popups. The root agent and screen capture restart automatically after a screen lock or reboot."
             android:textColor="@color/vd_text_secondary"
             android:textSize="14sp" />
 

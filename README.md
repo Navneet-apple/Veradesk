@@ -14,7 +14,7 @@ allowlisted system operations, not for a remote root shell.
 
 | Area | State | Notes |
 | --- | --- | --- |
-| Screen viewing | Implemented | Fullscreen host viewer with minimize/PiP; Android shows one system consent per session |
+| Screen viewing | Implemented | Fullscreen host viewer with minimize/PiP; rooted devices use the persistent root capture daemon (H.264 with automatic screencap fallback), non-root devices use one MediaProjection consent per service session |
 | System/playback audio | Implemented | Captured with the screen stream via Android playback capture (best effort) |
 | Touch, swipe, text, keys | Implemented | Requires root; uses allowlisted `input` commands |
 | Camera stream | Implemented | Fullscreen viewer with in-view camera controls; user-visible indicators remain |
@@ -26,7 +26,8 @@ allowlisted system operations, not for a remote root shell.
 | Clipboard | Best effort | Modern Android background-clipboard restrictions apply |
 | Reboot/power/Wi-Fi/data/Bluetooth | Best effort | Implemented through allowlisted system commands |
 | Internet/NAT traversal | Relay | Both peers dial the relay; no inbound port forwarding needed |
-| Screen consent bypass | Not possible | Android requires a visible system confirmation; Veradesk prompts it automatically |
+| Screen consent bypass | Root only | On a rooted device the privileged daemon captures without a per-session dialog; non-root devices still require Android's visible confirmation |
+| Persistent access | Root only | The one-tap grant installs `/data/adb/service.d/veradesk_boot.sh`; the agent and daemon are restarted after boot and kept alive by a watchdog |
 
 ## Requirements
 
@@ -63,17 +64,22 @@ in the current development environment.
 1. Install and open `controlled-debug.apk`. The app requests camera,
    microphone and notification permissions automatically. If a root manager is
    present it also grants them in one step and enables notification access.
-2. Follow **Step 1–3** on screen. Tap **Set everything up automatically** to
-   grant permissions, start the agent and open the screen-capture prompt.
-3. Accept Android's screen-capture confirmation. This is the only system
-   dialog Android allows and it lasts for the current session.
-4. In **Step 4**, tap **Copy connection invite** (or **Share invite…**) and send
+2. On the first screen tap **Grant Everything Permanently** and approve the
+   one-time root prompt. Veradesk grants the remaining permissions, starts the
+   privileged capture daemon, and installs the boot autostart script so the
+   agent and screen capture come back after a lock or reboot.
+3. If the device is not rooted, accept Android's screen-capture confirmation
+   instead. This is the only system dialog Android allows for non-root capture
+   and it lasts for the current service session.
+4. In **Step 3**, tap **Copy connection invite** (or **Share invite…**) and send
    it to the helper. It contains the LAN address, port, pairing code and relay
    settings.
 
-Android does not provide a root-safe way for another app to silently approve
-MediaProjection, so the system confirmation always appears. Veradesk asks for
-it automatically instead of hiding it behind separate setup steps.
+On rooted devices screen capture does not use MediaProjection, so no per-session
+screen dialog appears. The ongoing foreground notification stays visible and
+screen access can be revoked at any time. If a ROM rejects the virtual display,
+the daemon automatically uses `screencap`; the host can also tap **Compat** to
+force that pipeline.
 
 ### Host device
 
@@ -122,14 +128,21 @@ See [`docs/SECURITY.md`](docs/SECURITY.md) for the threat model.
   on a LAN or through the relay. It is fully end-to-end encrypted and much
   easier to audit. The tradeoff is no UDP media transport and no built-in
   jitter buffer; audio is raw PCM over the encrypted channel.
-- **No silent screen capture.** MediaProjection consent cannot be bypassed by
-  root, including on Android 14. The controlled user must authorize screen
-  sharing. Root is used to reduce other permission prompts, not to defeat this
-  boundary.
+- **Root capture is opt-in and visible.** On a rooted device the daemon runs as
+  a privileged helper (`app_process` via `su`) and mirrors the display itself,
+  so MediaProjection is not involved and a per-session dialog is not needed.
+  The controlled device still shows the ongoing foreground notification and the
+  screen capability can be disabled at any time. Non-root devices keep using
+  Android's mandatory MediaProjection confirmation.
+- **Persistent, self-healing capture.** The one-tap grant installs a
+  `/data/adb/service.d` boot script and a boot receiver. A watchdog reconnects
+  the daemon after a lock cycle, an app-process reclaim or a reboot. If a ROM
+  accepts a virtual display but never mirrors frames, the daemon automatically
+  falls back to `screencap`; the host can also request compatibility capture.
 - **Root for setup, not for a shell.** Camera/microphone permissions and
   notification-listener access can be granted with `su`, but Android 14
-  foreground-service types, privacy indicators and screen consent still apply.
-  Remote commands are allowlisted; there is no arbitrary remote `sh`.
+  foreground-service types, privacy indicators and boot restrictions still
+  apply. Remote commands are allowlisted; there is no arbitrary remote `sh`.
 - **System audio is best effort.** Screen streaming captures device playback
   with Android's `AudioPlaybackCaptureConfiguration`. Apps that opt out of
   playback capture stay silent, and some OEMs route audio differently. Audio is

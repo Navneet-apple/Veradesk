@@ -38,6 +38,7 @@ object Cmd {
     const val WAKE_DEVICE = "wake_device"
     const val SET_DISPLAY_POWER = "set_display_power"
     const val REQUEST_KEYFRAME = "request_keyframe"
+    const val SCREEN_COMPAT = "screen_compat"
     const val SCREEN_POWER = "screen_power"
     const val INFO_GET = "info_get"
     const val APPS_GET = "apps_get"
