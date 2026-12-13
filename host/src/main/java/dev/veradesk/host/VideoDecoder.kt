@@ -20,7 +20,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 class VideoDecoder(
     private val onFrame: (Bitmap, deviceWidth: Int, deviceHeight: Int) -> Unit,
-    private val onError: (String) -> Unit
+    private val onError: (String) -> Unit,
+    private val onNeedKeyframe: () -> Unit = {}
 ) {
 
     private val lock = Any()
@@ -35,22 +36,47 @@ class VideoDecoder(
     private var deviceWidth = 0
     private var deviceHeight = 0
     private var pts = 0L
+
+    @Volatile
     private var started = false
+
+    @Volatile
+    private var decoderFailed = false
+
     private var lastConfig: ByteArray? = null
+    private var droppedFrames = 0
 
     fun onVideo(frame: VideoFrame) {
         synchronized(lock) {
             try {
                 if (frame.config) {
                     lastConfig = frame.data
+                    // Apply updated SPS/PPS to a running decoder as an in-band
+                    // access unit; some encoders change their parameter sets
+                    // without a resolution change.
+                    if (started && !decoderFailed) feed(frame.data)
                     return
                 }
                 if (frame.width <= 0 || frame.height <= 0) return
+                if (decoderFailed) {
+                    releaseInternal()
+                }
                 if (!started || frame.width != width || frame.height != height) {
                     if (!frame.keyframe) return
                     start(frame)
                 }
-                feed(frame.data)
+                if (feed(frame.data)) {
+                    droppedFrames = 0
+                } else {
+                    droppedFrames++
+                    // Dropping reference frames corrupts the image until the
+                    // next IDR. Ask the controller for one instead of showing
+                    // smeared blocks indefinitely.
+                    if (droppedFrames >= MAX_DROPPED_BEFORE_KEYFRAME) {
+                        droppedFrames = 0
+                        onNeedKeyframe()
+                    }
+                }
             } catch (error: Exception) {
                 onError("Video decode failed: ${error.message}")
             }
@@ -74,11 +100,24 @@ class VideoDecoder(
         val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height)
         lastConfig?.let { config -> installCsd(format, config) }
 
-        val decoder = MediaCodec.createDecoderByType(MIME_TYPE)
-        decoder.configure(format, reader.surface, null, 0)
-        decoder.start()
+        val decoder = try {
+            MediaCodec.createDecoderByType(MIME_TYPE)
+        } catch (error: Exception) {
+            releaseInternal()
+            throw error
+        }
+        try {
+            decoder.configure(format, reader.surface, null, 0)
+            decoder.start()
+        } catch (error: Exception) {
+            runCatching { decoder.release() }
+            releaseInternal()
+            throw error
+        }
         codec = decoder
         started = true
+        decoderFailed = false
+        droppedFrames = 0
         pts = 0L
         running.set(true)
         drainThread = Thread({ drainOutput(decoder) }, "veradesk-video-drain").apply {
@@ -104,15 +143,26 @@ class VideoDecoder(
         }
     }
 
-    private fun feed(data: ByteArray) {
-        val decoder = codec ?: return
-        val index = decoder.dequeueInputBuffer(INPUT_TIMEOUT_US)
-        if (index < 0) return
-        val buffer = decoder.getInputBuffer(index) ?: return
-        if (data.size > buffer.capacity()) return
+    private fun feed(data: ByteArray): Boolean {
+        val decoder = codec ?: return false
+        var index = -1
+        var attempts = 0
+        while (index < 0 && attempts < INPUT_ATTEMPTS) {
+            index = runCatching { decoder.dequeueInputBuffer(INPUT_TIMEOUT_US) }.getOrDefault(-1)
+            attempts++
+        }
+        if (index < 0) return false
+        val buffer = decoder.getInputBuffer(index)
+        if (buffer == null || data.size > buffer.capacity()) {
+            // Return the dequeued buffer so the decoder does not run out of
+            // input slots, then let the caller request a fresh keyframe.
+            runCatching { decoder.queueInputBuffer(index, 0, 0, pts, 0) }
+            return false
+        }
         buffer.clear()
         buffer.put(data)
         decoder.queueInputBuffer(index, 0, data.size, pts++, 0)
+        return true
     }
 
     private fun drainOutput(decoder: MediaCodec) {
@@ -121,7 +171,11 @@ class VideoDecoder(
             val index = try {
                 decoder.dequeueOutputBuffer(info, OUTPUT_TIMEOUT_US)
             } catch (error: Exception) {
-                if (running.get()) onError("Video decoder stopped: ${error.message}")
+                if (running.get()) {
+                    decoderFailed = true
+                    onError("Video decoder stopped: ${error.message}")
+                    onNeedKeyframe()
+                }
                 break
             }
             when {
@@ -175,6 +229,8 @@ class VideoDecoder(
     private fun releaseInternal() {
         running.set(false)
         started = false
+        decoderFailed = false
+        droppedFrames = 0
         runCatching { drainThread?.join(600) }
         drainThread = null
         runCatching { codec?.stop() }
@@ -231,5 +287,7 @@ class VideoDecoder(
         const val MIME_TYPE = "video/avc"
         const val INPUT_TIMEOUT_US = 10_000L
         const val OUTPUT_TIMEOUT_US = 5_000L
+        const val INPUT_ATTEMPTS = 4
+        const val MAX_DROPPED_BEFORE_KEYFRAME = 4
     }
 }

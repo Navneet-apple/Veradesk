@@ -348,6 +348,19 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private var screenHeight = 2400
     private var captureWidth = 900
     private var captureHeight = 2000
+
+    /**
+     * Incremented every time the capture pipeline is (re)started or torn down.
+     * Loops and encoder callbacks from an older generation immediately stop so
+     * a rapid reconfigure cannot leave two capture loops fighting over the
+     * display and encoder.
+     */
+    @Volatile
+    private var captureGeneration = 0
+
+    private fun isCurrent(generation: Int): Boolean =
+        running.get() && generation == captureGeneration
+
     private var lastFrameAt = 0L
     private var lastWidth = 0
     private var lastHeight = 0
@@ -380,17 +393,39 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private val display = DaemonDisplay()
     private val audio = DaemonAudio { payload -> connection.systemAudio(payload) }
 
+    @Synchronized
     fun start(
         quality: Int,
         maxFps: Int,
         bitrateKbps: Int = 4_000,
         scalePercent: Int = 100
     ) {
-        if (running.get()) teardownCaptureOnly()
-        this.quality = quality.coerceIn(20, 95)
-        this.maxFps = maxFps.coerceIn(1, 30)
-        this.bitrateKbps = bitrateKbps.coerceIn(300, 20_000)
-        this.scalePercent = scalePercent.coerceIn(25, 100)
+        val nextQuality = quality.coerceIn(20, 95)
+        val nextFps = maxFps.coerceIn(1, 30)
+        val nextBitrate = bitrateKbps.coerceIn(300, 20_000)
+        val nextScale = scalePercent.coerceIn(25, 100)
+        if (running.get()) {
+            val sameSettings = this.quality == nextQuality &&
+                this.maxFps == nextFps &&
+                this.bitrateKbps == nextBitrate &&
+                this.scalePercent == nextScale
+            if (sameSettings && (switchedToScreencap || !compatRequested)) {
+                // Hosts retry screen_start until the first frame arrives. Never
+                // tear down a healthy pipeline for an identical request; just
+                // refresh the decoder with SPS/PPS and a sync frame.
+                if (!switchedToScreencap) {
+                    requestKeyFrame()
+                } else {
+                    connection.log("Capture already running (screencap); retry ignored")
+                }
+                return
+            }
+            teardownCaptureOnly()
+        }
+        this.quality = nextQuality
+        this.maxFps = nextFps
+        this.bitrateKbps = nextBitrate
+        this.scalePercent = nextScale
         startedAt = SystemClock.elapsedRealtime()
         encodedFrames = 0
         switchedToScreencap = false
@@ -399,9 +434,14 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         largestEncodedChunk = 0
         readScreenSize()
         scaleCaptureSize()
+        val generation = ++captureGeneration
+        // Mark the generation live before the encoder's drain thread starts so
+        // its initial SPS/PPS + IDR are not discarded by the generation guard.
+        running.set(true)
 
         val h264 = runCatching {
             H264Encoder(captureWidth, captureHeight, this.maxFps, this.bitrateKbps) { data, keyFrame, config ->
+                if (!isCurrent(generation)) return@H264Encoder
                 if (!config) {
                     encodedFrames++
                     if (data.size > largestEncodedChunk) largestEncodedChunk = data.size
@@ -454,8 +494,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
             connection.log("Falling back to root screencap pipeline")
         }
 
-        running.set(true)
-        thread = Thread({ captureLoop(created) }, "veradesk-root-capture").apply {
+        thread = Thread({ captureLoop(created, generation) }, "veradesk-root-capture").apply {
             isDaemon = true
             start()
         }
@@ -505,72 +544,79 @@ private class DaemonCapture(private val connection: DaemonConnection) {
             .getOrNull()
     }
 
-    private fun captureLoop(useEncoder: Boolean) {
+    private fun captureLoop(useEncoder: Boolean, generation: Int) {
         if (useEncoder) {
             // Many ROMs accept a display token but never mirror frames into it
             // (Secure displays, changed SurfaceControl transactions, etc.).
             // Watch for the first encoded frame and fall back to `screencap`
             // instead of leaving the host with a permanently black screen.
             val deadline = startedAt + ENCODER_START_TIMEOUT_MS
-            while (running.get() && encodedFrames == 0 && !compatRequested &&
+            while (isCurrent(generation) && encodedFrames == 0 && !compatRequested &&
                 SystemClock.elapsedRealtime() < deadline
             ) {
                 SystemClock.sleep(100)
             }
-            if (running.get() && (encodedFrames == 0 || compatRequested)) {
+            if (isCurrent(generation) && (encodedFrames == 0 || compatRequested)) {
                 fallbackToScreencap(
                     if (compatRequested) {
                         "Host requested compatibility capture; using root screencap pipeline"
                     } else {
                         "No H.264 frames after ${ENCODER_START_TIMEOUT_MS}ms; " +
                             "switching to root screencap pipeline"
-                    }
+                    },
+                    generation
                 )
             }
             // A display that is created but not mirrored often yields a stream
             // of near-empty "black" frames. Give the encoder a short settle
             // window and switch if every chunk is implausibly small.
             val settleDeadline = SystemClock.elapsedRealtime() + BLANK_FRAME_SETTLE_MS
-            while (running.get() && !switchedToScreencap && !compatRequested &&
+            while (isCurrent(generation) && !switchedToScreencap && !compatRequested &&
                 encodedFrames < 6 && SystemClock.elapsedRealtime() < settleDeadline
             ) {
                 SystemClock.sleep(100)
             }
-            if (running.get() && !switchedToScreencap && !compatRequested &&
+            if (isCurrent(generation) && !switchedToScreencap && !compatRequested &&
                 largestEncodedChunk in 1 until BLANK_FRAME_BYTES
             ) {
                 fallbackToScreencap(
                     "Encoder produced only tiny frames; virtual display is probably " +
-                        "blank, switching to root screencap pipeline"
+                        "blank, switching to root screencap pipeline",
+                    generation
                 )
             }
-            if (!running.get() || switchedToScreencap) {
-                if (running.get()) screencapLoop()
+            if (!isCurrent(generation)) return
+            if (switchedToScreencap) {
+                screencapLoop(generation)
                 return
             }
             // Frames arrive from the MediaCodec drain thread; this loop keeps
             // the capture thread alive and honours a mid-stream compatibility
             // request from the host.
-            while (running.get()) {
+            while (isCurrent(generation)) {
                 if (compatRequested && !switchedToScreencap) {
-                    fallbackToScreencap("Host requested compatibility screencap capture")
+                    fallbackToScreencap("Host requested compatibility screencap capture", generation)
                 }
                 if (switchedToScreencap) {
-                    screencapLoop()
+                    screencapLoop(generation)
                     return
                 }
                 SystemClock.sleep(250)
             }
             return
         }
-        screencapLoop()
+        screencapLoop(generation)
     }
 
-    private fun screencapLoop() {
-        while (running.get()) {
+    private fun screencapLoop(generation: Int) {
+        while (isCurrent(generation)) {
             val started = SystemClock.elapsedRealtime()
             val bitmap = grabScreencap()
             if (bitmap != null) {
+                if (!isCurrent(generation)) {
+                    runCatching { bitmap.recycle() }
+                    break
+                }
                 screencapFailures = 0
                 emitBitmap(bitmap)
             }
@@ -584,16 +630,18 @@ private class DaemonCapture(private val connection: DaemonConnection) {
      * Tears down the virtual display and H.264 encoder and lets the capture
      * thread continue with `screencap`. Called from the capture thread only.
      */
-    private fun fallbackToScreencap(reason: String) {
-        if (switchedToScreencap) return
+    private fun fallbackToScreencap(reason: String, generation: Int) {
+        if (generation != captureGeneration || switchedToScreencap) return
         switchedToScreencap = true
         compatRequested = false
         captureMode = "root-screencap"
         connection.log(reason)
-        runCatching { displayHandle?.release() }
-        displayHandle = null
-        runCatching { encoder?.release() }
-        encoder = null
+        val oldDisplay = displayHandle
+        runCatching { oldDisplay?.release() }
+        if (generation == captureGeneration && displayHandle === oldDisplay) displayHandle = null
+        val oldEncoder = encoder
+        runCatching { oldEncoder?.release() }
+        if (generation == captureGeneration && encoder === oldEncoder) encoder = null
         connection.event(
             JSONObject()
                 .put("event", "capture_mode")
@@ -753,6 +801,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
      * forces an IDR on the next encoded frame.
      */
     fun requestKeyFrame() {
+        if (!running.get()) return
         lastFrameAt = 0L
         keyFrameRequested = true
         if (switchedToScreencap) {
@@ -761,18 +810,20 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         }
         val active = encoder
         if (active != null) {
-            active.lastConfig?.let { config ->
-                connection.videoFrame(
-                    VideoFrame(
-                        deviceWidth = screenWidth,
-                        deviceHeight = screenHeight,
-                        width = captureWidth,
-                        height = captureHeight,
-                        keyframe = false,
-                        config = true,
-                        data = config
+            runCatching {
+                active.lastConfig?.let { config ->
+                    connection.videoFrame(
+                        VideoFrame(
+                            deviceWidth = screenWidth,
+                            deviceHeight = screenHeight,
+                            width = captureWidth,
+                            height = captureHeight,
+                            keyframe = false,
+                            config = true,
+                            data = config
+                        )
                     )
-                )
+                }
             }
             active.requestSyncFrame()
             connection.log("Key frame requested (SPS/PPS + sync frame)")
@@ -830,10 +881,15 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     /** Stops capture for a live reconfigure without touching audio or display power. */
     private fun teardownCaptureOnly() {
+        captureGeneration++
         running.set(false)
         switchedToScreencap = true
-        thread?.interrupt()
+        val previous = thread
         thread = null
+        previous?.interrupt()
+        if (previous != null && previous !== Thread.currentThread()) {
+            runCatching { previous.join(1200) }
+        }
         runCatching { displayHandle?.release() }
         displayHandle = null
         runCatching { encoder?.release() }
@@ -845,12 +901,18 @@ private class DaemonCapture(private val connection: DaemonConnection) {
         shutdown()
     }
 
+    @Synchronized
     fun shutdown() {
+        captureGeneration++
         running.set(false)
         switchedToScreencap = true
         runCatching { audio.stop() }
-        thread?.interrupt()
+        val previous = thread
         thread = null
+        previous?.interrupt()
+        if (previous != null && previous !== Thread.currentThread()) {
+            runCatching { previous.join(1200) }
+        }
         runCatching { displayHandle?.release() }
         displayHandle = null
         runCatching { encoder?.release() }
@@ -1151,7 +1213,10 @@ private class DaemonDisplay {
                 }
                 if (method != null) {
                     method.isAccessible = true
-                    method.invoke(null, token, if (on) 2 else 0)
+                    // SurfaceControl power modes: OFF = 0, NORMAL = 1, DOZE = 2.
+                    // Mode 2 used to be sent for "on", which left the panel in
+                    // doze and looked like the controlled screen switching off.
+                    method.invoke(null, token, if (on) 1 else 0)
                     true
                 } else {
                     false
@@ -1163,7 +1228,10 @@ private class DaemonDisplay {
             }
         }
         return runCatching {
-            val process = ProcessBuilder("input", "keyevent", "KEYCODE_POWER").start()
+            // Never toggle KEYCODE_POWER: it flips whatever the current state
+            // is, so "restore display on" could actually power the panel off.
+            val key = if (on) "KEYCODE_WAKEUP" else "KEYCODE_SLEEP"
+            val process = ProcessBuilder("input", "keyevent", key).start()
             process.waitFor()
             true
         }.getOrDefault(false)
@@ -1324,7 +1392,7 @@ private class DaemonDisplay {
                 )
                 invokeDisplayTransaction(
                     sc, transaction, "setDisplayProjection", display, handle,
-                    listOf(0, Rect(0, 0, width, height), Rect(0, 0, deviceWidth, deviceHeight))
+                    listOf(0, Rect(0, 0, deviceWidth, deviceHeight), Rect(0, 0, width, height))
                 )
 
                 if (transaction != null) {

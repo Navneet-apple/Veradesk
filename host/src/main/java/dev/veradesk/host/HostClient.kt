@@ -82,7 +82,8 @@ class HostClient(
             onFrame = { bitmap, deviceWidth, deviceHeight ->
                 listener.onScreen(bitmap, deviceWidth, deviceHeight)
             },
-            onError = { message -> listener.onError(message) }
+            onError = { message -> listener.onError(message) },
+            onNeedKeyframe = { if (running) requestKeyframe() }
         )
     }
 

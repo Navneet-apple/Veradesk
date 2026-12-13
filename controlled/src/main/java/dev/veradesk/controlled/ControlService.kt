@@ -173,6 +173,15 @@ class ControlService : Service() {
     private var relaySocket: Socket? = null
     private var wakeLock: PowerManager.WakeLock? = null
 
+    /**
+     * Keeps the physical panel awake for the duration of a host session. Without
+     * this the controlled device can fall asleep (or reach doze) a few seconds
+     * after connecting, which stops composition and makes the host stream
+     * freeze or drop. Released when the session ends or the host explicitly
+     * turns the remote display off.
+     */
+    private var screenWakeLock: PowerManager.WakeLock? = null
+
     @Volatile
     private var session: Session? = null
 
@@ -332,6 +341,7 @@ class ControlService : Service() {
         worker.shutdownNow()
         runCatching { wakeLock?.release() }
         wakeLock = null
+        releaseScreenWakeLock()
         runCatching { stopForeground(STOP_FOREGROUND_REMOVE) }
         SessionLog.log("service", "Service stopped")
         super.onDestroy()
@@ -460,6 +470,7 @@ class ControlService : Service() {
             val current = Session(channel, socket, transport)
             session = current
             connectedHost = secure.peer.name
+            acquireScreenWakeLock()
             SessionLog.log("session", "Host ${secure.peer.name} connected via $transport")
             notificationText = "Connected: ${secure.peer.name} ($transport)"
             updateNotification()
@@ -490,6 +501,7 @@ class ControlService : Service() {
             stopMedia()
             session = null
             connectedHost = null
+            releaseScreenWakeLock()
             sessionActive.set(false)
             intentionalClose.set(false)
             if (running.get()) {
@@ -564,6 +576,7 @@ class ControlService : Service() {
                 val daemon = rootDaemon
                 if (daemon != null && daemon.connected) {
                     daemon.wake()
+                    acquireScreenWakeLock()
                 } else {
                     inputInjector.key(224)
                 }
@@ -575,6 +588,7 @@ class ControlService : Service() {
                 val daemon = rootDaemon
                 if (daemon != null && daemon.connected) {
                     daemon.setDisplayPower(on)
+                    if (on) acquireScreenWakeLock() else releaseScreenWakeLock()
                     status(current, if (on) "Physical display on" else "Physical display off (stream active)")
                 } else {
                     current.error("Display power control requires the root capture daemon")
@@ -817,21 +831,27 @@ class ControlService : Service() {
         if (RootManager.authorized) {
             val daemon = ensureRootDaemon()
             if (daemon != null && daemon.connected && daemon.startCapture(quality, maxFps, bitrate, scale)) {
-                screenStreamer?.stop()
-                screenStreamer = null
-                stopSystemAudio()
+                val alreadyStreaming = screenStreaming && daemonHealthy
+                if (!alreadyStreaming) {
+                    screenStreamer?.stop()
+                    screenStreamer = null
+                    stopSystemAudio()
+                }
                 captureMode = "root"
                 daemonHealthy = true
                 screenStreaming = true
+                acquireScreenWakeLock()
                 current.event(
                     Ev.CAPTURE_MODE,
                     JSONObject().put("mode", "root").put("lockScreenReady", true)
                 )
-                audioStreaming = capabilities.isEnabled(Capability.SCREEN_AUDIO) &&
-                    daemon.startSystemAudio()
-                notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()} · root capture"
-                updateNotification()
-                status(current, "Root capture streaming · lock-screen ready")
+                if (!alreadyStreaming) {
+                    audioStreaming = capabilities.isEnabled(Capability.SCREEN_AUDIO) &&
+                        daemon.startSystemAudio()
+                    notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()} · root capture"
+                    updateNotification()
+                    status(current, "Root capture streaming · lock-screen ready")
+                }
                 return
             }
         }
@@ -877,6 +897,7 @@ class ControlService : Service() {
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             screenStreaming = true
+            acquireScreenWakeLock()
             val audio = if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) startSystemAudio(projection) else false
             audioStreaming = audio
             notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()}"
@@ -1187,6 +1208,25 @@ class ControlService : Service() {
         notificationText = "$message · host disconnected"
         updateNotification()
         SessionLog.log("screen", "$message; host disconnected")
+    }
+
+    @Suppress("DEPRECATION")
+    private fun acquireScreenWakeLock() {
+        val power = getSystemService(PowerManager::class.java) ?: return
+        val lock = screenWakeLock ?: power.newWakeLock(
+            PowerManager.SCREEN_BRIGHT_WAKE_LOCK or PowerManager.ACQUIRE_CAUSES_WAKEUP,
+            "Veradesk:screen"
+        ).apply {
+            setReferenceCounted(false)
+            screenWakeLock = this
+        }
+        runCatching { if (!lock.isHeld) lock.acquire() }
+    }
+
+    private fun releaseScreenWakeLock() {
+        val lock = screenWakeLock ?: return
+        runCatching { if (lock.isHeld) lock.release() }
+        screenWakeLock = null
     }
 
     private fun secureHostLabel(): String = connectedHost?.let { "host: $it" } ?: "remote host"
