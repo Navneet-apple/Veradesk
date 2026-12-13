@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.PixelFormat
 import android.graphics.Rect
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
@@ -32,6 +33,9 @@ import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.ServerSocket
 import java.net.Socket
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.max
 
@@ -230,7 +234,7 @@ private class DaemonServer(
             "start" -> {
                 capture.start(
                     quality = command.optInt("quality", 55),
-                    maxFps = command.optInt("fps", 12)
+                    maxFps = command.optInt("fps", 24)
                 )
                 // A newly connected host needs SPS/PPS and a decodable key frame.
                 capture.requestKeyFrame()
@@ -333,7 +337,7 @@ private class DaemonCapture(private val connection: DaemonConnection) {
     private var encoder: H264Encoder? = null
     private var displayHandle: DaemonDisplay.DisplayHandle? = null
     private var quality = 55
-    private var maxFps = 12
+    private var maxFps = 24
     @Volatile
     private var keyFrameRequested = false
     private var screenWidth = 1080
@@ -359,6 +363,10 @@ private class DaemonCapture(private val connection: DaemonConnection) {
 
     /** Consecutive screencap failures, used to log once instead of per frame. */
     private var screencapFailures = 0
+
+    /** Set when the ROM's screencap cannot emit raw RGBA and needs PNG. */
+    @Volatile
+    private var rawScreencapUnsupported = false
 
     /** Largest encoded chunk seen since [start], used to detect black frames. */
     @Volatile
@@ -594,11 +602,67 @@ private class DaemonCapture(private val connection: DaemonConnection) {
             if (screencapFailures++ == 0) connection.log("screencap binary not found")
             return null
         }
+        // Raw RGBA output avoids a full PNG decode on every frame. Fall back
+        // to PNG when a ROM only supports the historical format.
+        if (!rawScreencapUnsupported) {
+            grabScreencapRaw(binary)?.let { return it }
+            rawScreencapUnsupported = true
+        }
+        return grabScreencapPng(binary)
+    }
+
+    private fun grabScreencapRaw(binary: String): Bitmap? {
+        val process = runCatching {
+            ProcessBuilder(binary).redirectErrorStream(false).start()
+        }.getOrNull() ?: return null
+        return try {
+            val input = BufferedInputStream(process.inputStream, 64 * 1024)
+            val header = ByteArray(12)
+            var headerRead = 0
+            while (headerRead < header.size) {
+                val count = input.read(header, headerRead, header.size - headerRead)
+                if (count <= 0) return null
+                headerRead += count
+            }
+            val headerBuffer = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN)
+            val width = headerBuffer.int
+            val height = headerBuffer.int
+            val format = headerBuffer.int
+            if (width <= 0 || height <= 0 || width > 16_384 || height > 16_384) return null
+            if (format != PixelFormat.RGBA_8888) return null
+            val size = width.toLong() * height * 4
+            if (size <= 0 || size > 64L * 1024 * 1024) return null
+            val pixels = ByteArray(size.toInt())
+            var pixelRead = 0
+            while (pixelRead < pixels.size) {
+                val count = input.read(pixels, pixelRead, pixels.size - pixelRead)
+                if (count <= 0) return null
+                pixelRead += count
+            }
+            if (!process.waitFor(2, TimeUnit.SECONDS)) return null
+            val buffer = ByteBuffer.wrap(pixels)
+            val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+            bitmap.copyPixelsFromBuffer(buffer)
+            val scaled = scaleForCapture(bitmap)
+            if (scaled !== bitmap) bitmap.recycle()
+            scaled
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { process.destroy() }
+        }
+    }
+
+    private fun grabScreencapPng(binary: String): Bitmap? {
         val process = runCatching {
             ProcessBuilder(binary, "-p").redirectErrorStream(false).start()
         }.getOrNull() ?: return null
         return try {
-            val bitmap = BitmapFactory.decodeStream(process.inputStream)
+            val longEdge = max(screenWidth, screenHeight)
+            val options = BitmapFactory.Options().apply {
+                inSampleSize = if (longEdge > CAPTURE_LONG_EDGE * 2) 2 else 1
+            }
+            val bitmap = BitmapFactory.decodeStream(process.inputStream, null, options)
             process.waitFor()
             if (bitmap == null) {
                 if (screencapFailures++ == 0) {
@@ -799,12 +863,14 @@ private class H264Encoder(
     init {
         codec = MediaCodec.createEncoderByType(MIME_TYPE)
         val bitRate = (width.toDouble() * height * frameRate * BIT_RATE_FACTOR)
-            .coerceAtLeast(1_000_000.0)
+            .coerceIn(MIN_BIT_RATE, MAX_BIT_RATE)
             .toInt()
         val format = MediaFormat.createVideoFormat(MIME_TYPE, width, height).apply {
             setInteger(MediaFormat.KEY_COLOR_FORMAT, MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface)
             setInteger(MediaFormat.KEY_BIT_RATE, bitRate)
             setInteger(MediaFormat.KEY_FRAME_RATE, frameRate)
+            setInteger(MediaFormat.KEY_MAX_FPS_TO_ENCODER, frameRate)
+            setInteger(MediaFormat.KEY_OPERATING_RATE, frameRate)
             setInteger(MediaFormat.KEY_I_FRAME_INTERVAL, 1)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0)
         }
@@ -908,7 +974,9 @@ private class H264Encoder(
 
     private companion object {
         const val MIME_TYPE = "video/avc"
-        const val BIT_RATE_FACTOR = 2.0
+        const val BIT_RATE_FACTOR = 0.20
+        const val MIN_BIT_RATE = 1_000_000.0
+        const val MAX_BIT_RATE = 4_000_000.0
     }
 }
 

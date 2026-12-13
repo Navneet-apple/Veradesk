@@ -13,6 +13,7 @@ import dev.veradesk.core.PairingStore
 import dev.veradesk.core.PeerInfo
 import dev.veradesk.core.Relay
 import dev.veradesk.core.Role
+import dev.veradesk.core.ScreenFrame
 import dev.veradesk.core.SecureChannel
 import dev.veradesk.core.SessionLog
 import dev.veradesk.core.WireType
@@ -20,6 +21,7 @@ import org.json.JSONObject
 import java.io.EOFException
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.Executors
 
 class HostClient(
@@ -68,6 +70,11 @@ class HostClient(
     private val writer = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "veradesk-writer").apply { isDaemon = true }
     }
+
+    private val screenQueue = ArrayBlockingQueue<ScreenFrame>(1)
+
+    @Volatile
+    private var screenDecoderThread: Thread? = null
 
     private val videoDecoder by lazy {
         VideoDecoder(
@@ -149,11 +156,7 @@ class HostClient(
                 val frame = secure.receive()
                 when (frame.type) {
                     WireType.JSON -> handleJson(frame.payload)
-                    WireType.SCREEN -> {
-                        val screen = Frames.unpackScreen(frame.payload)
-                        val bitmap = decode(screen.jpeg) ?: continue
-                        listener.onScreen(bitmap, screen.deviceWidth, screen.deviceHeight)
-                    }
+                    WireType.SCREEN -> queueScreen(Frames.unpackScreen(frame.payload))
                     WireType.CAMERA -> {
                         val camera = Frames.unpackCamera(frame.payload)
                         val bitmap = decode(camera.jpeg) ?: continue
@@ -177,6 +180,7 @@ class HostClient(
             channel?.close()
             closeSocket()
             runCatching { videoDecoder.release() }
+            stopScreenDecoder()
             if (wasRunning) listener.onClosed("Session ended")
         }
     }
@@ -195,6 +199,37 @@ class HostClient(
         listener.onEvent(name, data)
     }
 
+    private fun queueScreen(frame: ScreenFrame) {
+        startScreenDecoder()
+        screenQueue.poll()
+        screenQueue.offer(frame)
+    }
+
+    private fun startScreenDecoder() {
+        if (screenDecoderThread != null) return
+        screenDecoderThread = Thread({
+            while (running) {
+                val frame = try {
+                    screenQueue.take()
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!running) break
+                val bitmap = decode(frame.jpeg) ?: continue
+                if (running) listener.onScreen(bitmap, frame.deviceWidth, frame.deviceHeight)
+            }
+        }, "veradesk-screen-decode").apply {
+            isDaemon = true
+            start()
+        }
+    }
+
+    private fun stopScreenDecoder() {
+        screenDecoderThread?.interrupt()
+        screenDecoderThread = null
+        screenQueue.clear()
+    }
+
     private var decodeFailureLogged = false
 
     private fun decode(bytes: ByteArray): Bitmap? {
@@ -208,7 +243,7 @@ class HostClient(
         return bitmap
     }
 
-    fun startScreen(quality: Int = 58, maxFps: Int = 12) = send(
+    fun startScreen(quality: Int = 55, maxFps: Int = 24) = send(
         Frames.command(
             Cmd.SCREEN_START,
             JSONObject().put("quality", quality).put("maxFps", maxFps)
@@ -276,6 +311,7 @@ class HostClient(
         readerThread?.interrupt()
         writer.shutdownNow()
         runCatching { videoDecoder.release() }
+        stopScreenDecoder()
     }
 
     private fun closeSocket() {

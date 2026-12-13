@@ -69,6 +69,12 @@ class SessionActivity : AppCompatActivity() {
 
     private enum class Feature { NONE, SCREEN, CAMERA, MIC }
 
+    private data class ScreenUpdate(
+        val bitmap: Bitmap,
+        val deviceWidth: Int,
+        val deviceHeight: Int
+    )
+
     private lateinit var sessionRoot: View
     private lateinit var mainContent: View
     private lateinit var tvTitle: TextView
@@ -115,6 +121,7 @@ class SessionActivity : AppCompatActivity() {
     private var cameraFramesReceived = false
     private var systemAudioEnabled = true
     private var cameraFacing = "front"
+    @Volatile
     private var sessionEnded = false
     private var clipboardPullPending = false
 
@@ -141,6 +148,10 @@ class SessionActivity : AppCompatActivity() {
     private var framesInWindow = 0
     private var windowStartedAt = 0L
     private var currentFps = 0
+
+    private val screenUpdateLock = Any()
+    private var pendingScreenUpdate: ScreenUpdate? = null
+    private var screenUpdatePosted = false
 
     private var filesDialog: AlertDialog? = null
     private var filesOutput: TextView? = null
@@ -378,20 +389,7 @@ class SessionActivity : AppCompatActivity() {
         }
 
         override fun onScreen(bitmap: Bitmap, deviceWidth: Int, deviceHeight: Int) {
-            runOnUiThread {
-                latestScreen = bitmap
-                screenView.setFrame(bitmap, deviceWidth, deviceHeight)
-                screenFullView.setFrame(bitmap, deviceWidth, deviceHeight)
-                trackFrameRate()
-                if (!screenFramesReceived) {
-                    screenFramesReceived = true
-                    cancelScreenRetry()
-                }
-                if (!screenActive) {
-                    screenActive = true
-                    updateToggleLabels()
-                }
-            }
+            queueScreenFrame(bitmap, deviceWidth, deviceHeight)
         }
 
         override fun onCamera(bitmap: Bitmap, facing: String) {
@@ -441,6 +439,39 @@ class SessionActivity : AppCompatActivity() {
                 tvStatus.text = "Disconnected: $reason"
                 SessionLog.log("host", "Disconnected: $reason")
             }
+        }
+    }
+
+    private fun queueScreenFrame(bitmap: Bitmap, deviceWidth: Int, deviceHeight: Int) {
+        if (sessionEnded) return
+        synchronized(screenUpdateLock) {
+            pendingScreenUpdate = ScreenUpdate(bitmap, deviceWidth, deviceHeight)
+            if (screenUpdatePosted) return
+            screenUpdatePosted = true
+        }
+        mainHandler.post { deliverScreenFrame() }
+    }
+
+    private fun deliverScreenFrame() {
+        val update: ScreenUpdate?
+        synchronized(screenUpdateLock) {
+            update = pendingScreenUpdate
+            pendingScreenUpdate = null
+            screenUpdatePosted = false
+        }
+        val frame = update ?: return
+        if (sessionEnded) return
+        latestScreen = frame.bitmap
+        screenView.setFrame(frame.bitmap, frame.deviceWidth, frame.deviceHeight)
+        screenFullView.setFrame(frame.bitmap, frame.deviceWidth, frame.deviceHeight)
+        trackFrameRate()
+        if (!screenFramesReceived) {
+            screenFramesReceived = true
+            cancelScreenRetry()
+        }
+        if (!screenActive) {
+            screenActive = true
+            updateToggleLabels()
         }
     }
 
@@ -991,6 +1022,10 @@ class SessionActivity : AppCompatActivity() {
         latestScreen = null
         latestCamera = null
         currentFps = 0
+        synchronized(screenUpdateLock) {
+            pendingScreenUpdate = null
+            screenUpdatePosted = false
+        }
         tvHudTelemetry.text = "-- fps"
         screenView.clear()
         screenFullView.clear()

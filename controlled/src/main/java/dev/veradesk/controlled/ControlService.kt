@@ -728,7 +728,7 @@ class ControlService : Service() {
 
     private fun startScreen(current: Session, data: JSONObject) {
         val quality = data.optInt("quality", 55)
-        val maxFps = data.optInt("maxFps", 10)
+        val maxFps = data.optInt("maxFps", 24)
 
         // Prefer the privileged daemon: zero consent, lock-screen ready.
         if (RootManager.authorized) {

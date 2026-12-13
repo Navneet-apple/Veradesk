@@ -43,7 +43,7 @@ class ScreenStreamer(
         private set
 
     private var quality = 55
-    private var maxFps = 10
+    private var maxFps = 24
     private var lastFrameAt = 0L
     private var realWidth = 0
     private var realHeight = 0
@@ -93,7 +93,7 @@ class ScreenStreamer(
         handler = callbackHandler
 
         created.registerCallback(projectionCallback, callbackHandler)
-        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 3)
+        val reader = ImageReader.newInstance(captureWidth, captureHeight, PixelFormat.RGBA_8888, 2)
         imageReader = reader
         reader.setOnImageAvailableListener({ available -> handleImage(available) }, callbackHandler)
 
@@ -116,7 +116,11 @@ class ScreenStreamer(
             return false
         }
         streaming = true
-        SessionLog.log("screen", "Streaming ${captureWidth}x$captureHeight (screen ${realWidth}x$realHeight)")
+        SessionLog.log(
+            "screen",
+            "Streaming ${captureWidth}x$captureHeight @${maxFps}fps q$quality " +
+                "(screen ${realWidth}x$realHeight)"
+        )
         return true
     }
 
@@ -148,7 +152,7 @@ class ScreenStreamer(
             } else {
                 padded
             }
-            val output = ByteArrayOutputStream()
+            val output = ByteArrayOutputStream(captureWidth * captureHeight / 6)
             cropped.compress(Bitmap.CompressFormat.JPEG, quality, output)
             val jpeg = output.toByteArray()
             val imageWidth = cropped.width
