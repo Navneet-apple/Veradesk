@@ -62,6 +62,7 @@ class ControlService : Service() {
         const val ACTION_RELOAD = "dev.veradesk.controlled.action.RELOAD"
         const val ACTION_REFRESH_TYPES = "dev.veradesk.controlled.action.REFRESH_TYPES"
         const val ACTION_SET_PROJECTION = "dev.veradesk.controlled.action.SET_PROJECTION"
+        const val ACTION_STOP_SCREEN = "dev.veradesk.controlled.action.STOP_SCREEN"
         const val EXTRA_RESULT_CODE = "result_code"
         const val EXTRA_PROJECTION_DATA = "projection_data"
 
@@ -265,6 +266,7 @@ class ControlService : Service() {
                 SessionLog.log("service", "Master stop requested")
                 stopSelf()
             }
+            ACTION_STOP_SCREEN -> stopScreenCapture("Screen sharing stopped from notification")
             ACTION_DISCONNECT -> {
                 intentionalClose.set(true)
                 session?.close()
@@ -712,6 +714,8 @@ class ControlService : Service() {
                     JSONObject().put("mode", "root").put("lockScreenReady", true)
                 )
                 if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) daemon.startSystemAudio()
+                notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()} · root capture"
+                updateNotification()
                 status(current, "Root capture streaming · lock-screen ready")
                 return
             }
@@ -758,6 +762,8 @@ class ControlService : Service() {
         if (started) {
             ensureForeground(ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION)
             val audio = if (capabilities.isEnabled(Capability.SCREEN_AUDIO)) startSystemAudio(projection) else false
+            notificationText = "SCREEN SHARING ACTIVE · ${secureHostLabel()}"
+            updateNotification()
             status(
                 current,
                 if (audio) "Screen and system audio streaming" else "Screen streaming started"
@@ -843,8 +849,9 @@ class ControlService : Service() {
     }
 
     /**
-     * Starts (or reuses) the privileged daemon. A failed attempt is cached for
-     * 30 seconds so host retries do not block on a missing/denied root shell.
+     * Starts (or reuses) the privileged daemon. Boot-time startup can be slow
+     * while Android brings up the display stack, so concurrent callers wait
+     * long enough for that first connection to finish.
      */
     private fun ensureRootDaemon(): RootDaemonClient? {
         val existing = rootDaemon
@@ -855,7 +862,7 @@ class ControlService : Service() {
         if (!RootManager.authorized) return null
         if (SystemClock.elapsedRealtime() < daemonRetryAfter) return existing?.takeIf { it.connected }
         if (daemonStarting.getAndIncrement() != 0) {
-            val deadline = SystemClock.elapsedRealtime() + 5_000
+            val deadline = SystemClock.elapsedRealtime() + 15_000
             while (SystemClock.elapsedRealtime() < deadline) {
                 val current = rootDaemon
                 if (current != null && current.connected) return current
@@ -878,12 +885,14 @@ class ControlService : Service() {
                 }
             ).also { rootDaemon = it }
             client.start()
-            val connected = client.awaitConnected(5_000)
+            val connected = client.awaitConnected(15_000)
             daemonHealthy = connected
             if (!connected) {
                 client.stop()
                 rootDaemon = null
-                daemonRetryAfter = SystemClock.elapsedRealtime() + 30_000
+                // Let the next host request retry soon; the first request may
+                // race boot-time system service initialization.
+                daemonRetryAfter = SystemClock.elapsedRealtime() + 5_000
                 return null
             }
             captureMode = "root-idle"
@@ -981,6 +990,17 @@ class ControlService : Service() {
         if (captureMode == "root") captureMode = "root-idle"
     }
 
+    private fun stopScreenCapture(message: String) {
+        intentionalClose.set(true)
+        session?.close()
+        stopMedia()
+        notificationText = "$message · host disconnected"
+        updateNotification()
+        SessionLog.log("screen", "$message; host disconnected")
+    }
+
+    private fun secureHostLabel(): String = connectedHost?.let { "host: $it" } ?: "remote host"
+
     private fun requireCapability(current: Session, capability: String): Boolean {
         if (capabilities.isEnabled(capability)) return true
         current.error("Capability is disabled on the controlled device: $capability")
@@ -1052,6 +1072,12 @@ class ControlService : Service() {
             Intent(this, ControlService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
+        val stopScreenIntent = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, ControlService::class.java).setAction(ACTION_STOP_SCREEN),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_sys_upload)
             .setContentTitle("Veradesk remote access active")
@@ -1061,6 +1087,7 @@ class ControlService : Service() {
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(openIntent)
+            .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Stop screen share", stopScreenIntent)
             .addAction(android.R.drawable.ic_menu_close_clear_cancel, "Disconnect host", disconnectIntent)
             .addAction(android.R.drawable.ic_menu_manage, "Stop service", stopIntent)
             .build()
